@@ -12,6 +12,9 @@ on:
           - q8_0
           - q5_0
           - f16
+  schedule:
+    # Weekly check every Monday at 03:00 UTC in case nezamisafa updates the model on Hugging Face
+    - cron: "0 3 * * 1"
 
 permissions:
   contents: write
@@ -26,7 +29,25 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Check Hugging Face commit SHA
+        id: hf
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          HF_SHA=$(python -c 'import json, urllib.request; d=json.loads(urllib.request.urlopen("https://huggingface.co/api/models/nezamisafa/whisper-persian-v4").read()); print(d.get("sha","unknown"))')
+          echo "sha=$HF_SHA" >> "$GITHUB_OUTPUT"
+          SHOULD_RUN="true"
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            EXISTING_BODY=$(gh release view models-v1 --json body -q .body 2>/dev/null || echo "")
+            if echo "$EXISTING_BODY" | grep -q "HF_SHA:$HF_SHA"; then
+              echo "Model is already converted for Hugging Face commit $HF_SHA. Skipping."
+              SHOULD_RUN="false"
+            fi
+          fi
+          echo "should_run=$SHOULD_RUN" >> "$GITHUB_OUTPUT"
+
       - name: Clone whisper.cpp and install converters
+        if: steps.hf.outputs.should_run == 'true'
         run: |
           git clone --depth 1 https://github.com/ggerganov/whisper.cpp.git /tmp/whisper.cpp
           git clone --depth 1 https://github.com/openai/whisper.git /tmp/whisper
@@ -35,26 +56,35 @@ jobs:
           cmake --build /tmp/whisper.cpp/build --target whisper-quantize -j$(nproc)
 
       - name: Download nezamisafa/whisper-persian-v4 and convert to GGML
+        if: steps.hf.outputs.should_run == 'true'
         run: |
+          QUANT="${{ inputs.quantization || 'q8_0' }}"
+          mkdir -p /tmp/hf-model /tmp/out-ggml
           python - << 'EOF'
           from huggingface_hub import snapshot_download
           snapshot_download("nezamisafa/whisper-persian-v4", local_dir="/tmp/hf-model")
           EOF
           python /tmp/whisper.cpp/models/convert-h5-to-ggml.py /tmp/hf-model /tmp/whisper /tmp/out-ggml
-          mv /tmp/out-ggml/ggml-model.bin /tmp/ggml-nezamisafa-whisper-persian-v4-f16.bin
-          if [ "${{ inputs.quantization }}" != "f16" ]; then
+          OUT_BIN=$(ls /tmp/out-ggml/ggml-*.bin | head -n 1)
+          cp "$OUT_BIN" /tmp/ggml-nezamisafa-whisper-persian-v4-f16.bin
+          if [ "$QUANT" != "f16" ]; then
             /tmp/whisper.cpp/build/bin/whisper-quantize \
               /tmp/ggml-nezamisafa-whisper-persian-v4-f16.bin \
-              /tmp/ggml-nezamisafa-whisper-persian-v4-${{ inputs.quantization }}.bin \
-              ${{ inputs.quantization }}
+              "/tmp/ggml-nezamisafa-whisper-persian-v4-${QUANT}.bin" \
+              "$QUANT"
           fi
-          sha256sum /tmp/ggml-nezamisafa-whisper-persian-v4-${{ inputs.quantization }}.bin > /tmp/SHA256SUMS.txt
+          sha256sum "/tmp/ggml-nezamisafa-whisper-persian-v4-${QUANT}.bin" > /tmp/SHA256SUMS.txt
+          ls -lh "/tmp/ggml-nezamisafa-whisper-persian-v4-${QUANT}.bin"
 
       - name: Publish converted GGML model to GitHub Release
+        if: steps.hf.outputs.should_run == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: models-v1
           name: NavaNevis Persian GGML Models
+          body: |
+            Converted `nezamisafa/whisper-persian-v4` to GGML format for NavaNevis.
+            HF_SHA:${{ steps.hf.outputs.sha }}
           files: |
-            /tmp/ggml-nezamisafa-whisper-persian-v4-${{ inputs.quantization }}.bin
+            /tmp/ggml-nezamisafa-whisper-persian-v4-*.bin
             /tmp/SHA256SUMS.txt
