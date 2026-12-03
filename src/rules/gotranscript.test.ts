@@ -16,7 +16,7 @@ test('formatTimestamp formats HH:MM:SS reliably', () => {
   assert.equal(formatTimestamp(3661), '01:01:01');
 });
 
-test('Rule 16 & 17: converts numbers < 10 to words, >= 10 to Persian digits, percentages to درصد, and keeps time/date intact', () => {
+test('Rule 16 & 17: converts numbers < 10 to words, >= 10 to Persian digits, percentages to درصد, and keeps time/date/address intact', () => {
   const input = 'من 3 کتاب و 25 دفتر خریدم و 80% تخفیف ساعت 5:30 در تاریخ 1390/8/2 و مبلغ 25000 تومان [00:01:12]';
   const result = applyPersianNumbersAndUnits(input);
   assert.match(result, /من سه کتاب/);
@@ -26,6 +26,18 @@ test('Rule 16 & 17: converts numbers < 10 to words, >= 10 to Persian digits, per
   assert.match(result, /تاریخ ۱۳۹۰\/۸\/۲/);
   assert.match(result, /۲۵،۰۰۰ تومان/);
   assert.match(result, /\[00:01:12\]/);
+
+  // Re-running on already Persian-digit output must be idempotent and never corrupt time/date/addresses
+  const persianInput = 'ساعت ۵:۳۰ و ساعت ۵ در تاریخ ۱۴۰۵/۹/۱۲ به آدرس خیابان شریعتی، کوچه ۲، پلاک ۵، طبقه ۳، واحد ۱ با امتیاز ۴٫۵ و کد 021-88776655 و 4 کتاب';
+  const once = applyPersianNumbersAndUnits(persianInput);
+  assert.match(once, /ساعت ۵:۳۰/);
+  assert.match(once, /ساعت ۵ در/);
+  assert.match(once, /تاریخ ۱۴۰۵\/۹\/۱۲/);
+  assert.match(once, /کوچه ۲، پلاک ۵، طبقه ۳، واحد ۱/);
+  assert.match(once, /۴٫۵/);
+  assert.match(once, /۰۲۱-۸۸۷۷۶۶۵۵/);
+  assert.match(once, /چهار کتاب/);
+  assert.equal(applyPersianNumbersAndUnits(once), once);
 });
 
 test('Orthography: replaces هٔ with هی, removes !, enforces ZWNJ with exceptions, and normalizes quotes', () => {

@@ -26,8 +26,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: "npm"
-      - run: npm ci
+      - run: npm install
       - run: npx tsx --test src/rules/gotranscript.test.ts
       - run: npm run lint
       - run: npm run build
@@ -42,7 +41,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: "npm"
 
       - uses: dtolnay/rust-action@stable
         with:
@@ -56,15 +54,17 @@ jobs:
       - name: Configure git longpaths
         run: git config --global core.longpaths true
 
-      - name: Install Vulkan SDK (Universal GPU Acceleration)
+      - name: Setup Vulkan SDK & glslc
         if: ${{ inputs.backend != 'cpu' }}
-        uses: humbletim/install-vulkan-sdk@v1.1.2
+        uses: humbletim/setup-vulkan-sdk@v1.2.1
         with:
-          version: "latest"
+          vulkan-query-version: latest
+          vulkan-components: Vulkan-Headers, Vulkan-Loader, SPIRV-Tools, Glslang
+          vulkan-use-cache: true
 
       - name: Install Node dependencies & Tauri CLI
         run: |
-          npm ci
+          npm install
           npm install --no-save @tauri-apps/cli@2
 
       - name: Build NavaNevis Windows x64 (Vulkan / CPU)
@@ -73,10 +73,21 @@ jobs:
           $feature = if ("${{ inputs.backend }}" -eq "cpu") { "whisper-cpu" } else { "whisper-vulkan" }
           npx tauri build --target x86_64-pc-windows-msvc -- --features $feature
 
-      - name: Upload Windows Installers (.exe / .msi)
+      - name: Upload Windows Installers (.exe / .msi) to Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: NavaNevis-windows-x64
           path: |
+            src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+            src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi
+
+      - name: Publish Windows Installers to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.1.0-latest
+          name: NavaNevis Windows 11 x64 (Latest Build)
+          prerelease: true
+          make_latest: true
+          files: |
             src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
             src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi

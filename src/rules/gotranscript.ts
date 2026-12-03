@@ -85,8 +85,10 @@ function formatPersianThousands(asciiDigits: string): string {
 /**
  * Rule 16 & 17 (GoTranscript Persian PDF):
  * - Percentages -> always digits + " درصد" (e.g. "۲ درصد", "۲۵ درصد")
- * - Time (HH:MM) & Date (YYYY/M/D or D/M/YYYY) -> Persian digits without word conversion or thousands commas
- * - Numbers < 10 -> Persian words ("یک".."نه")
+ * - Time (HH:MM, HH:MM:SS, or "ساعت ۵") & Date (YYYY/M/D or D/M/YYYY) -> Persian digits
+ * - Addresses & structured labels (پلاک ۵، طبقه ۲، واحد ۳، خیابان ۴، ...) -> Persian digits
+ * - Decimals (۲٫۵) & hyphenated codes/phones -> Persian digits
+ * - Standalone numbers < 10 -> Persian words ("یک".."نه")
  * - Numbers >= 10 -> Persian digits with "،" thousands separator when >= 1000
  * - Preserves bracketed timestamps like [00:04:24], [inaudible 00:02:24], and URLs.
  */
@@ -121,22 +123,46 @@ export function applyPersianNumbersAndUnits(text: string): string {
     },
   );
 
-  // 4. Protect dates like 1390/8/2 or ۱۳۹۰/۰۸/۰۲
+  // 4. Protect dates like 1390/8/2 or ۱۴۰۵/۹/۱۲ (Unicode-aware boundaries, works for Persian digits too)
   working = working.replace(
-    /\b([0-9۰-۹٠-٩]{1,4})\/([0-9۰-۹٠-٩]{1,2})\/([0-9۰-۹٠-٩]{1,4})\b/g,
+    /(?<![\p{L}\p{N}])([0-9۰-۹٠-٩]{1,4}[\/\-][0-9۰-۹٠-٩]{1,2}[\/\-][0-9۰-۹٠-٩]{1,4})(?![\p{L}\p{N}])/gu,
     (match) => stash(toPersianDigits(toAsciiDigits(match))),
   );
 
-  // 5. Protect times like 5:30 or ۲۰:۱۵ (and convert to Persian digits)
+  // 5. Protect times like 5:30, ۵:۳۰, 20:15, ۲۰:۱۵:۱۰
   working = working.replace(
-    /\b([0-9۰-۹٠-٩]{1,2}):([0-9۰-۹٠-٩]{2})\b/g,
+    /(?<![\p{L}\p{N}])([0-9۰-۹٠-٩]{1,2}:[0-9۰-۹٠-٩]{2}(?::[0-9۰-۹٠-٩]{2})?)(?![\p{L}\p{N}])/gu,
     (match) => stash(toPersianDigits(toAsciiDigits(match))),
   );
 
-  // 6. Standalone numbers (< 10 -> words, >= 10 -> Persian digits + thousands separator)
+  // 6. Protect "ساعت 5" / "ساعت ۵" per Rule 17 (times must always be digits)
+  working = working.replace(
+    /(ساعت(?:\s+(?:حدود|حوالی|نزدیک))?\s+)([0-9۰-۹٠-٩]+)(?![\p{L}\p{N}])/gu,
+    (_m, prefix: string, num: string) => `${prefix}${stash(toPersianDigits(toAsciiDigits(num)))}`,
+  );
+
+  // 7. Protect addresses & structured identifiers (پلاک ۵، کوچه ۲، طبقه ۳، واحد ۱، شماره ۴، کدپستی، ...)
+  working = working.replace(
+    /((?:پلاک|کوچه[\u200c\s]?ی?|خیابان|بن[\u200c\s]?بست|طبقه[\u200c\s]?ی?|واحد|شماره[\u200c\s]?ی?|بلوک|زنگ|کد(?:\s*پستی)?|ماده[\u200c\s]?ی?|بند|تبصره[\u200c\s]?ی?|صفحه[\u200c\s]?ی?|فصل|بخش|قسمت|جلد|نسخه[\u200c\s]?ی?|گوینده[\u200c\s]?ی?)\s+)([0-9۰-۹٠-٩]+(?:\s*[\/\-]\s*[0-9۰-۹٠-٩]+)*)(?![\p{L}\p{N}])/gu,
+    (_m, label: string, num: string) => `${label}${stash(toPersianDigits(toAsciiDigits(num)))}`,
+  );
+
+  // 8. Protect decimal numbers (e.g., 2.5, ۲٫۵) and hyphenated phone/postal codes (021-88776655)
+  working = working.replace(
+    /(?<![\p{L}\p{N}])([0-9۰-۹٠-٩]+(?:[.,٫][0-9۰-۹٠-٩]+)+|[0-9۰-۹٠-٩]+(?:-[0-9۰-۹٠-٩]+)+)(?![\p{L}\p{N}])/gu,
+    (match) => stash(toPersianDigits(toAsciiDigits(match).replace(/\./g, '٫'))),
+  );
+
+  // 9. Protect numbers already formatted with Persian thousands separator (۲۵،۰۰۰)
+  working = working.replace(
+    /(?<![\p{L}\p{N}])([0-9۰-۹٠-٩]{1,3}(?:،[0-9۰-۹٠-٩]{3})+)(?![\p{L}\p{N}])/gu,
+    (match) => stash(toPersianDigits(toAsciiDigits(match))),
+  );
+
+  // 10. Standalone numbers (< 10 -> words, >= 10 -> Persian digits + thousands separator)
   working = working.replace(/(^|[^\p{L}\p{N}_])([0-9۰-۹٠-٩]+)(?=[^\p{L}\p{N}_]|$)/gu, (match, prefix: string, numStr: string) => {
     const ascii = toAsciiDigits(numStr);
-    // Keep leading zero strings like "01" as digits if multi-char
+    // Keep leading zero strings like "01" or phone numbers like "0912..." as digits
     if (ascii.length > 1 && ascii.startsWith('0')) {
       return `${prefix}${toPersianDigits(ascii)}`;
     }
