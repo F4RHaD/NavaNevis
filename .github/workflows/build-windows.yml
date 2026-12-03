@@ -26,7 +26,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - run: npm install
+      - run: npm install --legacy-peer-deps
       - run: npx tsx --test src/rules/gotranscript.test.ts
       - run: npm run lint
       - run: npm run build
@@ -64,8 +64,8 @@ jobs:
 
       - name: Install Node dependencies & Tauri CLI
         run: |
-          npm install
-          npm install --no-save @tauri-apps/cli@2
+          npm install --legacy-peer-deps
+          npm install --legacy-peer-deps --no-save @tauri-apps/cli@2
 
       - name: Build NavaNevis Windows x64 (Vulkan / CPU)
         shell: pwsh
