@@ -10,7 +10,6 @@ on:
         type: choice
         options:
           - q8_0
-          - q5_0
           - f16
   schedule:
     # Weekly check every Monday at 03:00 UTC in case nezamisafa updates the model on Hugging Face
@@ -46,12 +45,19 @@ jobs:
           fi
           echo "should_run=$SHOULD_RUN" >> "$GITHUB_OUTPUT"
 
+      - name: Free runner disk space
+        if: steps.hf.outputs.should_run == 'true'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h
+
       - name: Clone whisper.cpp and install converters
         if: steps.hf.outputs.should_run == 'true'
         run: |
           git clone --depth 1 https://github.com/ggerganov/whisper.cpp.git /tmp/whisper.cpp
           git clone --depth 1 https://github.com/openai/whisper.git /tmp/whisper
-          pip install --no-cache-dir torch transformers safetensors huggingface_hub numpy
+          pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch
+          pip install --no-cache-dir transformers safetensors huggingface_hub numpy
           cmake -B /tmp/whisper.cpp/build -S /tmp/whisper.cpp
           cmake --build /tmp/whisper.cpp/build --target whisper-quantize -j$(nproc)
 
@@ -65,16 +71,19 @@ jobs:
           snapshot_download("nezamisafa/whisper-persian-v4", local_dir="/tmp/hf-model")
           EOF
           python /tmp/whisper.cpp/models/convert-h5-to-ggml.py /tmp/hf-model /tmp/whisper /tmp/out-ggml
+          rm -rf /tmp/hf-model /tmp/whisper
           OUT_BIN=$(ls /tmp/out-ggml/ggml-*.bin | head -n 1)
-          cp "$OUT_BIN" /tmp/ggml-nezamisafa-whisper-persian-v4-f16.bin
+          mv "$OUT_BIN" /tmp/ggml-nezamisafa-whisper-persian-v4-f16.bin
           if [ "$QUANT" != "f16" ]; then
             /tmp/whisper.cpp/build/bin/whisper-quantize \
               /tmp/ggml-nezamisafa-whisper-persian-v4-f16.bin \
               "/tmp/ggml-nezamisafa-whisper-persian-v4-${QUANT}.bin" \
               "$QUANT"
+            rm -f /tmp/ggml-nezamisafa-whisper-persian-v4-f16.bin
           fi
           sha256sum "/tmp/ggml-nezamisafa-whisper-persian-v4-${QUANT}.bin" > /tmp/SHA256SUMS.txt
           ls -lh "/tmp/ggml-nezamisafa-whisper-persian-v4-${QUANT}.bin"
+          df -h
 
       - name: Publish converted GGML model to GitHub Release
         if: steps.hf.outputs.should_run == 'true'

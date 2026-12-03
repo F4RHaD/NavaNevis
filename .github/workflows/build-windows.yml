@@ -53,13 +53,20 @@ jobs:
       - name: Configure git longpaths
         run: git config --global core.longpaths true
 
-      - name: Setup Vulkan SDK & glslc
+      - name: Install Vulkan SDK & glslc
         if: ${{ inputs.backend != 'cpu' }}
-        uses: humbletim/setup-vulkan-sdk@v1.2.1
+        uses: humbletim/install-vulkan-sdk@v1.2
         with:
-          vulkan-query-version: latest
-          vulkan-components: Vulkan-Headers, Vulkan-Loader, SPIRV-Tools, Glslang
-          vulkan-use-cache: true
+          version: latest
+          cache: true
+
+      - name: Verify Vulkan SDK tools
+        if: ${{ inputs.backend != 'cpu' }}
+        shell: pwsh
+        run: |
+          Write-Host "VULKAN_SDK=$env:VULKAN_SDK"
+          Get-Command glslc
+          glslc --version
 
       - name: Install Node dependencies & Tauri CLI
         run: |
