@@ -73,8 +73,30 @@ pub fn models_dir() -> PathBuf {
     dir
 }
 
+pub fn validate_ggml_model_file(path: &Path) -> Result<(), String> {
+    let mut file = File::open(path).map_err(|e| format!("خطا در باز کردن فایل مدل: {e}"))?;
+    let meta = file.metadata().map_err(|e| format!("خطا در خواندن اطلاعات فایل: {e}"))?;
+    if meta.len() < 1024 * 1024 {
+        return Err("حجم فایل انتخاب‌شده بسیار کم است و نمی‌تواند یک مدل معتبر Whisper باشد.".into());
+    }
+    let mut magic = [0u8; 4];
+    file.read_exact(&mut magic)
+        .map_err(|e| format!("خطا در خواندن ابتدای فایل مدل: {e}"))?;
+    if &magic == b"GGUF" {
+        return Err("فایل انتخاب‌شده از نوع GGUF است. نوانویس برای مدل‌های Whisper از فرمت GGML (فایل .bin) استفاده می‌کند.".into());
+    }
+    let is_ggml = matches!(
+        &magic,
+        b"lmgg" | b"ggml" | b"fmgg" | b"ggmf" | b"tjgg" | b"ggjt"
+    );
+    if !is_ggml {
+        return Err("فرمت این فایل معتبر نیست. لطفاً فایل مدل Whisper با فرمت GGML (.bin) را انتخاب کنید.".into());
+    }
+    Ok(())
+}
+
 pub fn compute_file_sha256(path: &Path) -> Result<String, String> {
-    let mut file = File::open(path).map_err(|e| format!("خطا در باز کردن فایل برای چک‌سام: {e}"))?;
+    let mut file = File::open(path).map_err(|e| format!("خطا در باز کردن فایل مدل: {e}"))?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; 1024 * 1024];
     loop {
@@ -447,7 +469,7 @@ pub async fn start_or_resume_download(
     let part_path_verify = part_path.clone();
     let actual_sha = tokio::task::spawn_blocking(move || compute_file_sha256(&part_path_verify))
         .await
-        .map_err(|e| format!("خطا در تسک محاسبه چک‌سام: {e}"))??;
+        .map_err(|e| format!("خطا در بررسی سلامت فایل: {e}"))??;
 
     if let Some(ref expected) = expected_sha256 {
         let clean_expected = expected.trim().to_lowercase();
@@ -455,9 +477,7 @@ pub async fn start_or_resume_download(
             || clean_expected.starts_with("verify-")
             || clean_expected.starts_with("generated-");
         if !is_placeholder && actual_sha != clean_expected {
-            let msg = format!(
-                "عدم تطابق SHA-256! مورد انتظار: {clean_expected} | دریافت‌شده: {actual_sha}"
-            );
+            let msg = "فایل دانلودشده با نسخه‌ی اصلی مدل مطابقت ندارد یا در حین دانلود ناقص مانده است. لطفاً دوباره امتحان کنید.".to_string();
             emit_state(
                 &app,
                 &model_id,

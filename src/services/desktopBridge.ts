@@ -37,7 +37,7 @@ export async function startModelDownload(params: {
   connections: number;
 }): Promise<void> {
   if (!isTauriDesktop()) {
-    throw new Error('دانلود چندکانکشنه بومی فقط در نسخه دسکتاپ Windows 11 فعال است.');
+    throw new Error('دانلود خودکار مدل‌ها فقط در نسخه دسکتاپ Windows 11 فعال است.');
   }
   return invoke('start_model_download', params);
 }
@@ -55,12 +55,22 @@ export async function resumeModelDownload(modelId: string): Promise<void> {
 export async function importLocalModelFile(params: {
   modelId: string;
   sourcePath: string;
+  targetFilename?: string;
   expectedSha256?: string;
-}): Promise<{ localPath: string; sha256: string }> {
+}): Promise<{ localPath: string; sha256: string; sizeBytes: number }> {
   if (!isTauriDesktop()) {
-    throw new Error('در حالت وب از دکمه انتخاب فایل محلی برای محاسبه SHA-256 استفاده کنید.');
+    throw new Error('در پیش‌نمایش وب از دکمه افزودن فایل مدل استفاده کنید.');
   }
   return invoke('import_local_model', params);
+}
+
+export async function pickAndImportModelFile(params: {
+  modelId: string;
+  targetFilename?: string;
+  expectedSha256?: string;
+}): Promise<{ localPath: string; sha256: string; sizeBytes: number } | null> {
+  if (!isTauriDesktop()) return null;
+  return invoke('pick_and_import_model', params);
 }
 
 export async function listInstalledModels(): Promise<Record<string, ModelRuntimeState>> {

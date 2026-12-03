@@ -5,7 +5,6 @@ import {
   FolderInput,
   Pause,
   Play,
-  ShieldCheck,
 } from 'lucide-react';
 import { PERSIAN_MODEL_CATALOG } from '../data/models';
 import {
@@ -14,6 +13,7 @@ import {
   listInstalledModels,
   listenDownloadProgress,
   pauseModelDownload,
+  pickAndImportModelFile,
   resumeModelDownload,
   startModelDownload,
 } from '../services/desktopBridge';
@@ -23,6 +23,8 @@ interface Props {
   selectedModelId: string;
   onSelectModel: (model: ModelSpec) => void;
 }
+
+const DEFAULT_PARALLEL_CONNECTIONS = 6;
 
 function formatBytes(bytes: number): string {
   if (!bytes) return '0 B';
@@ -39,14 +41,29 @@ function formatEta(seconds: number | null): string {
   return `${m} دقیقه و ${s} ثانیه`;
 }
 
+async function checkBrowserGgmlHeader(file: File): Promise<string | null> {
+  if (file.size < 1024 * 1024) {
+    return 'حجم فایل انتخاب‌شده بسیار کم است و نمی‌تواند یک مدل معتبر Whisper باشد.';
+  }
+  const head = new Uint8Array(await file.slice(0, 4).arrayBuffer());
+  const magic = String.fromCharCode(...head);
+  if (magic === 'GGUF') {
+    return 'این فایل با فرمت GGUF ذخیره شده است. نوانویس برای مدل‌های گفتار به متن از فرمت GGML (فایل .bin) استفاده می‌کند.';
+  }
+  const validMagics = new Set(['lmgg', 'ggml', 'fmgg', 'ggmf', 'tjgg', 'ggjt']);
+  if (!validMagics.has(magic)) {
+    return 'فرمت این فایل معتبر نیست. لطفاً فایل مدل Whisper با فرمت GGML (.bin) را انتخاب کنید.';
+  }
+  return null;
+}
+
 export const ModelManagerView: React.FC<Props> = ({
   selectedModelId,
   onSelectModel,
 }) => {
-  const [connections, setConnections] = useState(6);
   const [runtimeMap, setRuntimeMap] = useState<Record<string, ModelRuntimeState>>({});
-  const [importFeedback, setImportFeedback] = useState<string | null>(null);
-  const [isHashing, setIsHashing] = useState(false);
+  const [feedback, setFeedback] = useState<{ kind: 'info' | 'success' | 'error'; text: string } | null>(null);
+  const [isVerifyingFile, setIsVerifyingFile] = useState(false);
 
   useEffect(() => {
     listInstalledModels().then((installed) => {
@@ -68,11 +85,12 @@ export const ModelManagerView: React.FC<Props> = ({
   }, []);
 
   const handleStartDownload = async (model: ModelSpec) => {
-    setImportFeedback(null);
+    setFeedback(null);
     if (!isTauriDesktop()) {
-      setImportFeedback(
-        `دانلود چندکانکشنه (${connections} کانکشن همزمان) با قابلیت Pause/Resume و چک‌سام SHA-256 در نسخه دسکتاپ Windows 11 فعال است. لینک مستقیم فایل: ${model.downloadUrl}`,
-      );
+      setFeedback({
+        kind: 'info',
+        text: `دانلود خودکار مدل‌ها با قابلیت توقف و ادامه در نسخه دسکتاپ Windows 11 فعال است. لینک مستقیم دریافت این مدل: ${model.downloadUrl}`,
+      });
       return;
     }
 
@@ -81,20 +99,68 @@ export const ModelManagerView: React.FC<Props> = ({
       url: model.downloadUrl,
       filename: model.filename,
       expectedSha256: model.sha256,
-      connections,
+      connections: DEFAULT_PARALLEL_CONNECTIONS,
     });
   };
 
-  const handleLocalFileImport = async (
+  const handleDesktopImport = async (targetModel?: ModelSpec) => {
+    setFeedback(null);
+    setIsVerifyingFile(true);
+    try {
+      const result = await pickAndImportModelFile({
+        modelId: targetModel ? targetModel.id : `custom-${Date.now()}`,
+        targetFilename: targetModel?.filename,
+        expectedSha256: targetModel?.sha256,
+      });
+      if (!result) return;
+
+      const key = targetModel ? targetModel.id : result.localPath;
+      setRuntimeMap((prev) => ({
+        ...prev,
+        [key]: {
+          status: 'installed',
+          downloadedBytes: result.sizeBytes,
+          totalBytes: result.sizeBytes,
+          speedBytesPerSec: 0,
+          etaSeconds: 0,
+          connections: 0,
+          localPath: result.localPath,
+          verifiedSha256: result.sha256,
+        },
+      }));
+      setFeedback({
+        kind: 'success',
+        text: targetModel
+          ? `مدل «${targetModel.name}» با موفقیت بررسی و آماده استفاده شد.`
+          : 'فایل مدل انتخاب‌شده با موفقیت بررسی و به برنامه اضافه شد.',
+      });
+    } catch (err) {
+      setFeedback({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'افزودن فایل مدل با خطا مواجه شد.',
+      });
+    } finally {
+      setIsVerifyingFile(false);
+    }
+  };
+
+  const handleBrowserFileImport = async (
     e: React.ChangeEvent<HTMLInputElement>,
     targetModel?: ModelSpec,
   ) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
 
-    setIsHashing(true);
-    setImportFeedback('در حال محاسبه SHA-256 فایل انتخاب‌شده...');
+    setIsVerifyingFile(true);
+    setFeedback({ kind: 'info', text: 'در حال بررسی سلامت فایل انتخاب‌شده...' });
     try {
+      const headerError = await checkBrowserGgmlHeader(file);
+      if (headerError) {
+        setFeedback({ kind: 'error', text: headerError });
+        return;
+      }
+
       const sha256 = await computeBrowserFileSha256(file);
       const key = targetModel ? targetModel.id : `imported-${file.name}`;
       const expected = targetModel?.sha256;
@@ -103,9 +169,10 @@ export const ModelManagerView: React.FC<Props> = ({
       const matches = !hasKnownSha || sha256.toLowerCase() === expected.toLowerCase();
 
       if (!matches) {
-        setImportFeedback(
-          `خطای چک‌سام برای «${file.name}»! هش فایل (${sha256.slice(0, 16)}...) با مقدار رسمی مطابقت ندارد.`,
-        );
+        setFeedback({
+          kind: 'error',
+          text: `فایل «${file.name}» با نسخه‌ی رسمی این مدل مطابقت ندارد یا هنگام دانلود ناقص مانده است. اگر نسخه تبدیل‌شده‌ی شخصی دارید، از دکمه‌ی «افزودن فایل مدل از سیستم» در بالای صفحه استفاده کنید.`,
+        });
         return;
       }
 
@@ -122,62 +189,65 @@ export const ModelManagerView: React.FC<Props> = ({
           verifiedSha256: sha256,
         },
       }));
-      setImportFeedback(
-        `مدل «${file.name}» ایمپورت و تایید شد. SHA-256: ${sha256}`,
-      );
+      setFeedback({
+        kind: 'success',
+        text: `فایل مدل «${file.name}» با موفقیت بررسی و آماده استفاده شد.`,
+      });
     } finally {
-      setIsHashing(false);
+      setIsVerifyingFile(false);
     }
   };
 
   return (
     <div className="space-y-6">
-      {/* Download Settings & Local Import Header */}
+      {/* Download & Local Import Header */}
       <section className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 flex flex-wrap items-center justify-between gap-4">
         <div>
           <h2 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
             مدیریت مدل‌های گفتار به متن فارسی
           </h2>
           <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
-            پشتیبانی از دانلود چندکانکشنه (HTTP Range)، توقف و ادامه، تایید SHA-256 و ایمپورت فایل دانلودشده از هارد
+            دریافت مستقیم با سرعت بالا، امکان توقف و ادامه و افزودن فایل مدل از روی کامپیوتر
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-2">
-            <label htmlFor="conn-count" className="text-xs text-zinc-600 dark:text-zinc-400">
-              تعداد کانکشن همزمان:
-            </label>
-            <select
-              id="conn-count"
-              value={connections}
-              onChange={(e) => setConnections(Number(e.target.value))}
-              className="rounded-lg border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 px-2.5 py-1.5 text-xs font-mono tabular-nums"
+          {isTauriDesktop() ? (
+            <button
+              type="button"
+              disabled={isVerifyingFile}
+              onClick={() => handleDesktopImport()}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-700 text-xs font-medium text-zinc-900 dark:text-zinc-100 cursor-pointer whitespace-nowrap disabled:opacity-60"
             >
-              {[1, 2, 4, 6, 8].map((n) => (
-                <option key={n} value={n}>
-                  {n}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <label className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-700 text-xs font-medium text-zinc-900 dark:text-zinc-100 cursor-pointer whitespace-nowrap">
-            <FolderInput className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-            <span>{isHashing ? 'در حال محاسبه SHA-256...' : 'ایمپورت فایل مدل (.bin)'}</span>
-            <input
-              type="file"
-              accept=".bin,.gguf"
-              onChange={(e) => handleLocalFileImport(e)}
-              className="sr-only"
-            />
-          </label>
+              <FolderInput className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+              <span>{isVerifyingFile ? 'در حال بررسی فایل...' : 'افزودن فایل مدل از سیستم'}</span>
+            </button>
+          ) : (
+            <label className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-700 text-xs font-medium text-zinc-900 dark:text-zinc-100 cursor-pointer whitespace-nowrap">
+              <FolderInput className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+              <span>{isVerifyingFile ? 'در حال بررسی فایل...' : 'افزودن فایل مدل از سیستم'}</span>
+              <input
+                type="file"
+                accept=".bin"
+                onChange={(e) => handleBrowserFileImport(e)}
+                className="sr-only"
+              />
+            </label>
+          )}
         </div>
       </section>
 
-      {importFeedback && (
-        <div className="rounded-xl border border-blue-200 dark:border-blue-900 bg-blue-50/70 dark:bg-blue-950/30 px-4 py-3 text-xs text-blue-900 dark:text-blue-200 break-all">
-          {importFeedback}
+      {feedback && (
+        <div
+          className={`rounded-xl border px-4 py-3 text-xs break-words ${
+            feedback.kind === 'error'
+              ? 'border-red-200 dark:border-red-900 bg-red-50/70 dark:bg-red-950/30 text-red-900 dark:text-red-200'
+              : feedback.kind === 'success'
+                ? 'border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-900 dark:text-emerald-200'
+                : 'border-blue-200 dark:border-blue-900 bg-blue-50/70 dark:bg-blue-950/30 text-blue-900 dark:text-blue-200'
+          }`}
+        >
+          {feedback.text}
         </div>
       )}
 
@@ -235,20 +305,16 @@ export const ModelManagerView: React.FC<Props> = ({
                 {model.recommendedFor} — {model.notes}
               </p>
 
-              <div className="text-xs text-zinc-500 dark:text-zinc-400 font-mono truncate" dir="ltr">
-                SHA-256: {state?.verifiedSha256 || model.sha256}
-              </div>
-
               {/* Download Progress Bar if active or paused */}
               {state && (state.status === 'downloading' || state.status === 'paused' || state.status === 'verifying') && (
                 <div className="space-y-2 pt-1">
                   <div className="flex items-center justify-between text-xs text-zinc-600 dark:text-zinc-300 tabular-nums">
                     <span>
                       {state.status === 'verifying'
-                        ? 'در حال بررسی چک‌سام SHA-256...'
+                        ? 'در حال بررسی سلامت فایل...'
                         : state.status === 'paused'
                           ? `متوقف‌شده (${pct}%)`
-                          : `در حال دانلود (${state.connections} کانکشن) · ${formatBytes(state.speedBytesPerSec)}/s`}
+                          : `در حال دانلود پرسرعت · ${formatBytes(state.speedBytesPerSec)}/s`}
                     </span>
                     <span>
                       {formatBytes(state.downloadedBytes)} / {formatBytes(state.totalBytes)} · باقیمانده:{' '}
@@ -267,7 +333,7 @@ export const ModelManagerView: React.FC<Props> = ({
               {state?.status === 'installed' && (
                 <div className="flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-400">
                   <CheckCircle2 className="w-4 h-4" />
-                  <span>نصب‌شده و تاییدشده روی سیستم</span>
+                  <span>نصب‌شده و آماده استفاده</span>
                 </div>
               )}
 
@@ -284,7 +350,7 @@ export const ModelManagerView: React.FC<Props> = ({
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800"
                   >
                     <Pause className="w-3.5 h-3.5" />
-                    <span>توقف (Pause)</span>
+                    <span>توقف موقت</span>
                   </button>
                 ) : state?.status === 'paused' ? (
                   <button
@@ -293,7 +359,7 @@ export const ModelManagerView: React.FC<Props> = ({
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium"
                   >
                     <Play className="w-3.5 h-3.5" />
-                    <span>ادامه (Resume)</span>
+                    <span>ادامه دانلود</span>
                   </button>
                 ) : (
                   <button
@@ -302,20 +368,32 @@ export const ModelManagerView: React.FC<Props> = ({
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 hover:bg-zinc-800 dark:hover:bg-zinc-200 text-xs font-medium"
                   >
                     <Download className="w-3.5 h-3.5" />
-                    <span>دانلود چندکانکشنه</span>
+                    <span>دانلود مدل</span>
                   </button>
                 )}
 
-                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-xs font-medium text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer">
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  <span>ایمپورت و بررسی چک‌سام</span>
-                  <input
-                    type="file"
-                    accept=".bin,.gguf"
-                    onChange={(e) => handleLocalFileImport(e, model)}
-                    className="sr-only"
-                  />
-                </label>
+                {isTauriDesktop() ? (
+                  <button
+                    type="button"
+                    disabled={isVerifyingFile}
+                    onClick={() => handleDesktopImport(model)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-xs font-medium text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer disabled:opacity-60"
+                  >
+                    <FolderInput className="w-3.5 h-3.5" />
+                    <span>افزودن از کامپیوتر</span>
+                  </button>
+                ) : (
+                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-xs font-medium text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer">
+                    <FolderInput className="w-3.5 h-3.5" />
+                    <span>افزودن از کامپیوتر</span>
+                    <input
+                      type="file"
+                      accept=".bin"
+                      onChange={(e) => handleBrowserFileImport(e, model)}
+                      className="sr-only"
+                    />
+                  </label>
+                )}
               </div>
             </article>
           );

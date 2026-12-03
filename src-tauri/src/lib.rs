@@ -5,7 +5,8 @@ mod whisper_engine;
 
 use audio_capture::AudioCaptureState;
 use downloader::{
-    compute_file_sha256, models_dir, start_or_resume_download, DownloadManager, ModelRuntimeState,
+    compute_file_sha256, models_dir, start_or_resume_download, validate_ggml_model_file,
+    DownloadManager, ModelRuntimeState,
 };
 use serde::Serialize;
 use std::collections::HashMap;
@@ -13,6 +14,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use tauri::{AppHandle, State};
+use tauri_plugin_dialog::DialogExt;
 use whisper_engine::{ComputeBackend, HardwareCapabilities, LiveSegment};
 
 #[derive(Serialize)]
@@ -20,6 +22,7 @@ use whisper_engine::{ComputeBackend, HardwareCapabilities, LiveSegment};
 struct ImportResult {
     local_path: String,
     sha256: String,
+    size_bytes: u64,
 }
 
 #[tauri::command]
@@ -133,19 +136,23 @@ async fn resume_model_download(
     Ok(())
 }
 
-#[tauri::command]
-async fn import_local_model(
+async fn perform_model_import(
     model_id: String,
-    source_path: String,
+    src: PathBuf,
+    target_filename: Option<String>,
     expected_sha256: Option<String>,
 ) -> Result<ImportResult, String> {
-    let src = PathBuf::from(&source_path);
     if !src.exists() {
         return Err("فایل مدل انتخاب‌شده وجود ندارد.".into());
     }
-    let sha = tokio::task::spawn_blocking(move || compute_file_sha256(&src))
-        .await
-        .map_err(|e| format!("خطا در محاسبه چک‌سام: {e}"))??;
+    let size_bytes = fs::metadata(&src).map(|m| m.len()).unwrap_or(0);
+    let src_for_hash = src.clone();
+    let sha = tokio::task::spawn_blocking(move || -> Result<String, String> {
+        validate_ggml_model_file(&src_for_hash)?;
+        compute_file_sha256(&src_for_hash)
+    })
+    .await
+    .map_err(|e| format!("خطا در بررسی سلامت فایل: {e}"))??;
 
     if let Some(expected) = expected_sha256 {
         let clean = expected.trim().to_lowercase();
@@ -154,21 +161,65 @@ async fn import_local_model(
             && !clean.starts_with("generated-")
             && sha != clean
         {
-            return Err(format!("چک‌سام SHA-256 فایل ایمپورت‌شده با مقدار مرجع تطابق ندارد: {sha}"));
+            return Err("این فایل با نسخه‌ی رسمی مدل انتخاب‌شده مطابقت ندارد. اگر فایل شخصی یا تبدیل‌شده‌ی دیگری دارید، از دکمه‌ی «افزودن فایل مدل از سیستم» در بالای صفحه استفاده کنید.".into());
         }
     }
 
-    let filename = PathBuf::from(&source_path)
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
+    let filename = target_filename
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| src.file_name().map(|n| n.to_string_lossy().to_string()))
         .unwrap_or_else(|| format!("{model_id}.bin"));
     let dest = models_dir().join(filename);
-    fs::copy(&source_path, &dest).map_err(|e| format!("خطا در کپی مدل به پوشه برنامه: {e}"))?;
+    if src != dest {
+        fs::copy(&src, &dest).map_err(|e| format!("خطا در کپی مدل به پوشه برنامه: {e}"))?;
+    }
 
     Ok(ImportResult {
         local_path: dest.to_string_lossy().to_string(),
         sha256: sha,
+        size_bytes,
     })
+}
+
+#[tauri::command]
+async fn import_local_model(
+    model_id: String,
+    source_path: String,
+    target_filename: Option<String>,
+    expected_sha256: Option<String>,
+) -> Result<ImportResult, String> {
+    perform_model_import(
+        model_id,
+        PathBuf::from(source_path),
+        target_filename,
+        expected_sha256,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn pick_and_import_model(
+    app: AppHandle,
+    model_id: String,
+    target_filename: Option<String>,
+    expected_sha256: Option<String>,
+) -> Result<Option<ImportResult>, String> {
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("انتخاب فایل مدل گفتار به متن")
+        .add_filter("مدل Whisper (.bin)", &["bin"])
+        .blocking_pick_file();
+
+    let Some(file_path) = picked else {
+        return Ok(None);
+    };
+    let path = file_path
+        .into_path()
+        .map_err(|e| format!("مسیر فایل انتخاب‌شده قابل خواندن نیست: {e}"))?;
+
+    let result = perform_model_import(model_id, path, target_filename, expected_sha256).await?;
+    Ok(Some(result))
 }
 
 #[tauri::command]
@@ -246,6 +297,7 @@ pub fn run() {
             pause_model_download,
             resume_model_download,
             import_local_model,
+            pick_and_import_model,
             transcribe_media_file,
             start_live_capture,
             stop_live_capture,

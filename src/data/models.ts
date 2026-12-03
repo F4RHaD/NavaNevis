@@ -50,7 +50,7 @@ export const PERSIAN_MODEL_CATALOG: ModelSpec[] = [
       'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin',
     sha256: '1fc70f774d38eb169993ac391eea357ef7c88757ef72ee5943879b7e8e2bc69',
     notes:
-      'نسخه اصلی رسمی OpenAI Large-v3-Turbo با سرعت بالا، پشتیبانی قوی از لغات فنی انگلیسی و SHA-256 رسمی.',
+      'نسخه اصلی رسمی OpenAI Large-v3-Turbo با سرعت بالا و پشتیبانی قوی از لغات فنی انگلیسی و اصطلاحات تخصصی.',
   },
   {
     id: 'openai-whisper-large-v3-f16',
