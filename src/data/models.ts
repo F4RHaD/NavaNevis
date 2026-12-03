@@ -25,13 +25,13 @@ export const PERSIAN_MODEL_CATALOG: ModelSpec[] = [
     filename: 'ggml-nezamisafa-whisper-persian-v4-q8_0.bin',
     format: 'ggml',
     quantization: 'Q8_0',
-    sizeBytes: 1_660_000_000,
-    sizeLabel: '1.55 GB',
+    sizeBytes: 1_656_538_283,
+    sizeLabel: '1.54 GB',
     minVramGb: 4,
     recommendedFor: 'بالاترین دقت فارسی برای فایل‌های صوتی و تصویری (ایده‌آل روی RTX 4060)',
     downloadUrl:
       'https://github.com/F4RHaD/NavaNevis/releases/download/models-v1/ggml-nezamisafa-whisper-persian-v4-q8_0.bin',
-    sha256: 'generated-by-release-workflow',
+    sha256: '0c0f99688eccc689931f9088dd9095106225084cdc9dc32d05650e57c43eedcd',
     notes:
       'خطای کلمه (WER) حدود ۱۳٪ در بنچمارک PESTE. نسخه‌ی Q8_0 تقریباً دقت کامل مدل اصلی را بدون افت محسوس حفظ می‌کند.',
   },

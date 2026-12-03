@@ -4,6 +4,7 @@ import {
   applyGoTranscriptOrthography,
   applyPersianNumbersAndUnits,
   applyRulesToSegments,
+  computeScrubbedTimestampSeconds,
   formatTimestamp,
   splitLongParagraphs,
   validateDocumentCompliance,
@@ -14,6 +15,15 @@ test('formatTimestamp formats HH:MM:SS reliably', () => {
   assert.equal(formatTimestamp(0), '00:00:00');
   assert.equal(formatTimestamp(65), '00:01:05');
   assert.equal(formatTimestamp(3661), '01:01:01');
+});
+
+test('computeScrubbedTimestampSeconds adjusts time smoothly with clamping and Shift fine mode', () => {
+  assert.equal(computeScrubbedTimestampSeconds(10, 20), 15);
+  assert.equal(computeScrubbedTimestampSeconds(10, -20), 5);
+  assert.equal(computeScrubbedTimestampSeconds(3, -40), 0);
+  assert.equal(computeScrubbedTimestampSeconds(10, 100, { maxDuration: 22 }), 22);
+  assert.equal(computeScrubbedTimestampSeconds(10, 20, { shiftKey: true }), 11);
+  assert.equal(computeScrubbedTimestampSeconds(10, -10, { shiftKey: true }), 9.5);
 });
 
 test('Rule 16 & 17: converts numbers < 10 to words, >= 10 to Persian digits, percentages to درصد, and keeps time/date/address intact', () => {

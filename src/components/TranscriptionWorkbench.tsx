@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import {
   applyRulesToSegments,
+  computeScrubbedTimestampSeconds,
   formatTimestamp,
   renderTranscriptAsPlainText,
   renderTranscriptAsSrt,
@@ -71,9 +72,11 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
   const [renameTo, setRenameTo] = useState('');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [isTranscribing, setIsTranscribing] = useState(false);
+  const [scrubbingSegId, setScrubbingSegId] = useState<string | null>(null);
 
   const mediaRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null);
   const textareasRef = useRef<Record<string, HTMLTextAreaElement | null>>({});
+  const suppressTimestampClickRef = useRef<string | null>(null);
 
   const complianceIssues = useMemo(() => validateDocumentCompliance(segments), [segments]);
   const uniqueSpeakers = useMemo(
@@ -170,6 +173,78 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
       mediaRef.current.currentTime = seconds;
       void mediaRef.current.play().then(() => setIsPlaying(true)).catch(() => {});
     }
+  };
+
+  const updateSegmentStartSec = (segId: string, nextStart: number) => {
+    setSegments((prev) =>
+      prev.map((item) => {
+        if (item.id !== segId) return item;
+        const segDuration = Math.max(0.5, item.endSec - item.startSec);
+        return {
+          ...item,
+          startSec: nextStart,
+          endSec: Number((nextStart + segDuration).toFixed(2)),
+        };
+      }),
+    );
+    if (mediaRef.current) {
+      mediaRef.current.currentTime = nextStart;
+      setCurrentTime(nextStart);
+    }
+  };
+
+  const handleTimestampPointerDown = (
+    e: React.PointerEvent<HTMLButtonElement>,
+    seg: TranscriptSegment,
+  ) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+
+    const startX = e.clientX;
+    const initialSec = seg.startSec;
+    let didDrag = false;
+    const prevBodyCursor = document.body.style.cursor;
+    const prevUserSelect = document.body.style.userSelect;
+
+    const onPointerMove = (moveEvent: PointerEvent) => {
+      const dx = moveEvent.clientX - startX;
+      if (!didDrag && Math.abs(dx) < 4) return;
+      if (!didDrag) {
+        didDrag = true;
+        setScrubbingSegId(seg.id);
+        setActiveSegId(seg.id);
+        document.body.style.cursor = 'ew-resize';
+        document.body.style.userSelect = 'none';
+      }
+      const nextStart = computeScrubbedTimestampSeconds(initialSec, dx, {
+        shiftKey: moveEvent.shiftKey,
+        maxDuration: duration > 0 ? duration : undefined,
+      });
+      updateSegmentStartSec(seg.id, nextStart);
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
+      document.body.style.cursor = prevBodyCursor;
+      document.body.style.userSelect = prevUserSelect;
+      setScrubbingSegId(null);
+      if (didDrag) {
+        suppressTimestampClickRef.current = seg.id;
+        window.setTimeout(() => {
+          if (suppressTimestampClickRef.current === seg.id) {
+            suppressTimestampClickRef.current = null;
+          }
+        }, 0);
+      }
+    };
+
+    const onPointerUp = () => cleanup();
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
   };
 
   const togglePlay = () => {
@@ -525,9 +600,34 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
                       <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
-                          onClick={() => seekTo(seg.startSec)}
-                          title="پرش پخش‌کننده به این زمان"
-                          className="font-mono text-xs text-blue-600 dark:text-blue-400 hover:underline tabular-nums"
+                          onPointerDown={(e) => handleTimestampPointerDown(e, seg)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (suppressTimestampClickRef.current === seg.id) {
+                              suppressTimestampClickRef.current = null;
+                              return;
+                            }
+                            seekTo(seg.startSec);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+                              e.preventDefault();
+                              const step = e.shiftKey ? 5 : 1;
+                              const delta = e.key === 'ArrowRight' ? step : -step;
+                              const nextStart = Math.max(
+                                0,
+                                duration > 0 ? Math.min(duration, seg.startSec + delta) : seg.startSec + delta,
+                              );
+                              updateSegmentStartSec(seg.id, nextStart);
+                            }
+                          }}
+                          title="کلیک: پرش پخش‌کننده به این زمان | درگ به چپ و راست: تنظیم دقیق زمان"
+                          aria-label={`زمان بند ${seg.speaker}: ${formatTimestamp(seg.startSec)}`}
+                          className={`font-mono text-xs tabular-nums cursor-ew-resize select-none transition-colors ${
+                            scrubbingSegId === seg.id
+                              ? 'text-blue-700 dark:text-blue-300 underline'
+                              : 'text-blue-600 dark:text-blue-400 hover:underline'
+                          }`}
                           dir="ltr"
                         >
                           [{formatTimestamp(seg.startSec)}]

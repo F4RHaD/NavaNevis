@@ -55,10 +55,10 @@ jobs:
 
       - name: Install Vulkan SDK & glslc
         if: ${{ inputs.backend != 'cpu' }}
-        uses: humbletim/install-vulkan-sdk@v1.2
+        uses: jakoch/install-vulkan-sdk-action@v1.8.1
         with:
-          version: latest
           cache: true
+          github_token: ${{ github.token }}
 
       - name: Verify Vulkan SDK tools
         if: ${{ inputs.backend != 'cpu' }}
@@ -67,6 +67,8 @@ jobs:
           Write-Host "VULKAN_SDK=$env:VULKAN_SDK"
           Get-Command glslc
           glslc --version
+          if (-not (Test-Path "$env:VULKAN_SDK\Lib\vulkan-1.lib")) { throw "Missing vulkan-1.lib" }
+          if (-not (Test-Path "$env:VULKAN_SDK\Include\vulkan\vulkan.h")) { throw "Missing vulkan.h" }
 
       - name: Install Node dependencies & Tauri CLI
         run: |

@@ -63,6 +63,19 @@ export function formatTimestamp(totalSeconds: number): string {
     .join(':');
 }
 
+export function computeScrubbedTimestampSeconds(
+  initialSec: number,
+  deltaX: number,
+  options?: { shiftKey?: boolean; maxDuration?: number },
+): number {
+  const secondsPerPixel = options?.shiftKey ? 0.05 : 0.25;
+  const raw = initialSec + deltaX * secondsPerPixel;
+  const stepped = options?.shiftKey ? Math.round(raw * 10) / 10 : Math.round(raw);
+  const maxVal =
+    options?.maxDuration && options.maxDuration > 0 ? options.maxDuration : Number.POSITIVE_INFINITY;
+  return Math.max(0, Math.min(maxVal, stepped));
+}
+
 export function toAsciiDigits(input: string): string {
   return input
     .replace(/[۰-۹]/g, (ch) => String(ch.charCodeAt(0) - 0x06f0))
