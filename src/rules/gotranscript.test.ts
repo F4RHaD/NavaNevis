@@ -1,0 +1,100 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  applyGoTranscriptOrthography,
+  applyPersianNumbersAndUnits,
+  applyRulesToSegments,
+  formatTimestamp,
+  splitLongParagraphs,
+  validateDocumentCompliance,
+} from './gotranscript';
+import type { TranscriptSegment, TranscriptionOptions } from '../types/transcription';
+
+test('formatTimestamp formats HH:MM:SS reliably', () => {
+  assert.equal(formatTimestamp(0), '00:00:00');
+  assert.equal(formatTimestamp(65), '00:01:05');
+  assert.equal(formatTimestamp(3661), '01:01:01');
+});
+
+test('Rule 16 & 17: converts numbers < 10 to words, >= 10 to Persian digits, percentages to درصد, and keeps time/date intact', () => {
+  const input = 'من 3 کتاب و 25 دفتر خریدم و 80% تخفیف ساعت 5:30 در تاریخ 1390/8/2 و مبلغ 25000 تومان [00:01:12]';
+  const result = applyPersianNumbersAndUnits(input);
+  assert.match(result, /من سه کتاب/);
+  assert.match(result, /۲۵ دفتر/);
+  assert.match(result, /۸۰ درصد تخفیف/);
+  assert.match(result, /ساعت ۵:۳۰/);
+  assert.match(result, /تاریخ ۱۳۹۰\/۸\/۲/);
+  assert.match(result, /۲۵،۰۰۰ تومان/);
+  assert.match(result, /\[00:01:12\]/);
+});
+
+test('Orthography: replaces هٔ with هی, removes !, enforces ZWNJ with exceptions, and normalizes quotes', () => {
+  const input = 'خانهٔ من خیلی خوب است! او می شود و درخت ها را دید و بهتر است که "بیاید"';
+  const result = applyGoTranscriptOrthography(input);
+  assert.equal(result.includes('!'), false);
+  assert.match(result, /خانه‌ی من/);
+  assert.match(result, /می‌شود/);
+  assert.match(result, /درخت‌ها/);
+  assert.match(result, /بهتر است/);
+  assert.match(result, /«بیاید»/);
+});
+
+test('Rule 6 & 12: converts parenthesis sound tags to brackets and removes dots in Persian acronyms', () => {
+  const input = 'در شبکه بی.بی.سی گفتند (خنده) و (inaudible 00:02:10).';
+  const result = applyGoTranscriptOrthography(input);
+  assert.match(result, /بی‌بی‌سی/);
+  assert.match(result, /\[خنده\]/);
+  assert.match(result, /\[inaudible 00:02:10\]/);
+});
+
+test('Rule 2: splits paragraphs exceeding 500 characters unless lyrics', () => {
+  const longText = Array.from({ length: 45 }, (_, i) => `جمله شماره ${i + 1} برای تست شکستن پاراگراف طولانی است.`).join(' ');
+  const parts = splitLongParagraphs(longText, 500, false);
+  assert.ok(parts.length > 1);
+  for (const part of parts) {
+    assert.ok(part.length <= 500, `Chunk length ${part.length} exceeded 500`);
+  }
+
+  const lyricParts = splitLongParagraphs(longText, 500, true);
+  assert.equal(lyricParts.length, 1);
+});
+
+test('validateDocumentCompliance flags rule violations accurately', () => {
+  const badSegments: TranscriptSegment[] = [
+    {
+      id: 's1',
+      startSec: 0,
+      endSec: 5,
+      speaker: 'گوینده‌ی ۱',
+      text: 'سلام! خانۀ من 10% است (خنده)',
+    },
+  ];
+  const issues = validateDocumentCompliance(badSegments);
+  const codes = new Set(issues.map((i) => i.ruleCode));
+  assert.ok(codes.has('RULE_8_EXCLAMATION'));
+  assert.ok(codes.has('ORTHOGRAPHY_EZAFE_HE'));
+  assert.ok(codes.has('RULE_6_PARENTHESES'));
+  assert.ok(codes.has('RULE_16_PERCENT'));
+});
+
+test('applyRulesToSegments inserts timestamps on cadence and marks long pauses', () => {
+  const segments: TranscriptSegment[] = [
+    { id: '1', startSec: 0, endSec: 4, speaker: 'گوینده‌ی ۱', text: 'من 2 تا کتاب می خواهم!' },
+    { id: '2', startSec: 18, endSec: 22, speaker: 'گوینده‌ی ۲', text: 'باشه 12 تا میارم.' },
+  ];
+  const options: TranscriptionOptions = {
+    verbatimMode: 'clean',
+    timestampCadence: 'every_10s',
+    applyPersianNumbers: true,
+    applyPersianOrthography: true,
+    enforceMaxParagraphLength: true,
+    removeExclamationMarks: true,
+    insertSilenceMarkers: true,
+  };
+  const out = applyRulesToSegments(segments, options);
+  assert.equal(out[0].hasTimestamp, true);
+  assert.equal(out[1].hasTimestamp, true);
+  assert.equal(out[0].pauseAfterSec, 14);
+  assert.match(out[0].text, /دو تا کتاب می‌خواهم/);
+  assert.match(out[1].text, /۱۲ تا/);
+});

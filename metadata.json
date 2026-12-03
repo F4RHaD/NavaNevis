@@ -1,0 +1,6 @@
+{
+  "name": "NavaNevis",
+  "description": "Offline Persian speech-to-text desktop workbench for Windows 11 x64 following GoTranscript guidelines.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

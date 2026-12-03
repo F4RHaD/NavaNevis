@@ -1,0 +1,60 @@
+name: Convert nezamisafa/whisper-persian-v4 to GGML
+
+on:
+  workflow_dispatch:
+    inputs:
+      quantization:
+        description: "GGML quantization type"
+        required: true
+        default: "q8_0"
+        type: choice
+        options:
+          - q8_0
+          - q5_0
+          - f16
+
+permissions:
+  contents: write
+
+jobs:
+  convert-model:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Clone whisper.cpp and install converters
+        run: |
+          git clone --depth 1 https://github.com/ggerganov/whisper.cpp.git /tmp/whisper.cpp
+          git clone --depth 1 https://github.com/openai/whisper.git /tmp/whisper
+          pip install --no-cache-dir torch transformers safetensors huggingface_hub numpy
+          cmake -B /tmp/whisper.cpp/build -S /tmp/whisper.cpp
+          cmake --build /tmp/whisper.cpp/build --target whisper-quantize -j$(nproc)
+
+      - name: Download nezamisafa/whisper-persian-v4 and convert to GGML
+        run: |
+          python - << 'EOF'
+          from huggingface_hub import snapshot_download
+          snapshot_download("nezamisafa/whisper-persian-v4", local_dir="/tmp/hf-model")
+          EOF
+          python /tmp/whisper.cpp/models/convert-h5-to-ggml.py /tmp/hf-model /tmp/whisper /tmp/out-ggml
+          mv /tmp/out-ggml/ggml-model.bin /tmp/ggml-nezamisafa-whisper-persian-v4-f16.bin
+          if [ "${{ inputs.quantization }}" != "f16" ]; then
+            /tmp/whisper.cpp/build/bin/whisper-quantize \
+              /tmp/ggml-nezamisafa-whisper-persian-v4-f16.bin \
+              /tmp/ggml-nezamisafa-whisper-persian-v4-${{ inputs.quantization }}.bin \
+              ${{ inputs.quantization }}
+          fi
+          sha256sum /tmp/ggml-nezamisafa-whisper-persian-v4-${{ inputs.quantization }}.bin > /tmp/SHA256SUMS.txt
+
+      - name: Publish converted GGML model to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: models-v1
+          name: NavaNevis Persian GGML Models
+          files: |
+            /tmp/ggml-nezamisafa-whisper-persian-v4-${{ inputs.quantization }}.bin
+            /tmp/SHA256SUMS.txt
