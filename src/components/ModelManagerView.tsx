@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Download,
@@ -6,12 +6,19 @@ import {
   Pause,
   Play,
   Trash2,
+  Upload,
 } from 'lucide-react';
-import { extractBasename, matchCatalogModel } from '../rules/gotranscript';
+import {
+  extractBasename,
+  isModelBinaryFilename,
+  matchCatalogModel,
+} from '../rules/gotranscript';
 import {
   computeBrowserFileSha256,
   deleteInstalledModel,
+  importLocalModelFile,
   isTauriDesktop,
+  listenTauriFileDrop,
   pauseModelDownload,
   pickAndImportModelFile,
   resumeModelDownload,
@@ -20,6 +27,7 @@ import {
 import type { ModelRuntimeState, ModelSpec } from '../types/transcription';
 
 interface Props {
+  isActiveTab: boolean;
   catalog: ModelSpec[];
   selectedModelId: string;
   downloadConnections: number;
@@ -63,6 +71,7 @@ async function checkBrowserGgmlHeader(file: File): Promise<string | null> {
 }
 
 export const ModelManagerView: React.FC<Props> = ({
+  isActiveTab,
   catalog,
   selectedModelId,
   downloadConnections,
@@ -75,6 +84,7 @@ export const ModelManagerView: React.FC<Props> = ({
 }) => {
   const [feedback, setFeedback] = useState<{ kind: 'info' | 'success' | 'error'; text: string } | null>(null);
   const [isVerifyingFile, setIsVerifyingFile] = useState(false);
+  const [isDraggingOver, setIsDraggingOver] = useState(false);
 
   const handleStartDownload = async (model: ModelSpec) => {
     setFeedback(null);
@@ -180,13 +190,79 @@ export const ModelManagerView: React.FC<Props> = ({
     }
   };
 
-  const handleBrowserFileImport = async (
-    e: React.ChangeEvent<HTMLInputElement>,
-    targetModel?: ModelSpec,
-  ) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
+  const handleDesktopDropPath = useCallback(
+    async (sourcePath: string) => {
+      const base = extractBasename(sourcePath);
+      if (!isModelBinaryFilename(base)) {
+        setFeedback({
+          kind: 'error',
+          text: `فایل «${base}» فرمت مدل .bin نیست. برای ترانویسی فایل صوتی یا تصویری، به تب «میز کار ترانویسی» بروید.`,
+        });
+        return;
+      }
+
+      setFeedback({ kind: 'info', text: `در حال بررسی و افزودن مدل «${base}»...` });
+      setIsVerifyingFile(true);
+      try {
+        const matched = matchCatalogModel(catalog, base);
+        const result = await importLocalModelFile({
+          modelId: matched ? matched.id : `custom-${Date.now()}`,
+          sourcePath,
+          targetFilename: matched?.filename,
+          expectedSha256: matched?.sha256,
+        });
+        const filename = result.filename || extractBasename(result.localPath);
+        applyImportedResult(matched ?? undefined, filename, result.localPath, result.sizeBytes, result.sha256);
+        await onRefreshInstalled();
+      } catch (err) {
+        setFeedback({
+          kind: 'error',
+          text: err instanceof Error ? err.message : 'افزودن فایل مدل با خطا مواجه شد.',
+        });
+      } finally {
+        setIsVerifyingFile(false);
+      }
+    },
+    [catalog, onRefreshInstalled],
+  );
+
+  const handleDesktopDropPathRef = useRef(handleDesktopDropPath);
+  handleDesktopDropPathRef.current = handleDesktopDropPath;
+
+  useEffect(() => {
+    if (!isTauriDesktop() || !isActiveTab) {
+      setIsDraggingOver(false);
+      return;
+    }
+    let unlisten: (() => void) | undefined;
+    listenTauriFileDrop((payload) => {
+      if (payload.type === 'enter' || payload.type === 'over') {
+        setIsDraggingOver(true);
+      } else if (payload.type === 'leave') {
+        setIsDraggingOver(false);
+      } else if (payload.type === 'drop') {
+        setIsDraggingOver(false);
+        const firstPath = payload.paths[0];
+        if (firstPath) {
+          void handleDesktopDropPathRef.current(firstPath);
+        }
+      }
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, [isActiveTab]);
+
+  const importBrowserFile = async (file: File, targetModel?: ModelSpec) => {
+    if (!isModelBinaryFilename(file.name)) {
+      setFeedback({
+        kind: 'error',
+        text: `فایل «${file.name}» پسوند .bin ندارد. برای فایل‌های صوتی/ویدیویی به تب «میز کار ترانویسی» بروید.`,
+      });
+      return;
+    }
 
     setIsVerifyingFile(true);
     setFeedback({ kind: 'info', text: 'در حال بررسی سلامت فایل انتخاب‌شده...' });
@@ -214,6 +290,44 @@ export const ModelManagerView: React.FC<Props> = ({
       applyImportedResult(targetModel, targetModel?.filename ?? file.name, file.name, file.size, sha256);
     } finally {
       setIsVerifyingFile(false);
+    }
+  };
+
+  const handleBrowserFileImport = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    targetModel?: ModelSpec,
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await importBrowserFile(file, targetModel);
+  };
+
+  const handleBrowserDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (isTauriDesktop()) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (!isDraggingOver) setIsDraggingOver(true);
+  };
+
+  const handleBrowserDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (isTauriDesktop()) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const related = e.relatedTarget as Node | null;
+    if (!related || !e.currentTarget.contains(related)) {
+      setIsDraggingOver(false);
+    }
+  };
+
+  const handleBrowserDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    if (isTauriDesktop()) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDraggingOver(false);
+    const file = e.dataTransfer?.files?.[0];
+    if (file) {
+      void importBrowserFile(file);
     }
   };
 
@@ -245,17 +359,30 @@ export const ModelManagerView: React.FC<Props> = ({
   };
 
   return (
-    <div className="space-y-6">
+    <div
+      onDragEnter={handleBrowserDragOver}
+      onDragOver={handleBrowserDragOver}
+      onDragLeave={handleBrowserDragLeave}
+      onDrop={handleBrowserDrop}
+      className="space-y-6"
+    >
       {/* Download & Local Import Header */}
-      <section className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h2 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
-            مدیریت مدل‌های گفتار به متن فارسی
-          </h2>
-          <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
-            دریافت مستقیم با سرعت بالا، امکان توقف و ادامه و افزودن فایل مدل از روی کامپیوتر
-          </p>
-        </div>
+      <section
+        className={`rounded-xl border bg-white dark:bg-zinc-900 p-5 space-y-4 transition-colors ${
+          isDraggingOver
+            ? 'border-blue-500 ring-2 ring-blue-500/25 bg-blue-50/40 dark:bg-blue-950/20'
+            : 'border-zinc-200 dark:border-zinc-800'
+        }`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h2 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
+              مدیریت مدل‌های گفتار به متن فارسی
+            </h2>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
+              دریافت مستقیم با سرعت بالا، امکان توقف و ادامه، یا کشیدن و رها کردن فایل مدل (.bin) از کامپیوتر
+            </p>
+          </div>
 
         <div className="flex flex-wrap items-center gap-3">
           {isTauriDesktop() ? (
@@ -280,6 +407,23 @@ export const ModelManagerView: React.FC<Props> = ({
               />
             </label>
           )}
+        </div>
+        </div>
+
+        <div
+          data-testid="models-dropzone"
+          className={`rounded-lg border border-dashed px-4 py-2 flex items-center gap-2 text-xs transition-colors ${
+            isDraggingOver
+              ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/40 text-blue-900 dark:text-blue-200'
+              : 'border-zinc-300 dark:border-zinc-700 bg-zinc-50/70 dark:bg-zinc-950/50 text-zinc-600 dark:text-zinc-300'
+          }`}
+        >
+          <Upload className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+          <span>
+            {isDraggingOver
+              ? 'فایل مدل (.bin) را رها کنید تا بررسی و نصب شود...'
+              : 'فایل مدل GGML (.bin) را می‌توانید مستقیم بکشید و در هر جای این صفحه رها کنید.'}
+          </span>
         </div>
       </section>
 

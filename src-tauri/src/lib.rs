@@ -372,6 +372,7 @@ async fn transcribe_media_file(
     model_id: String,
     backend: ComputeBackend,
     language: String,
+    initial_prompt: Option<String>,
 ) -> Result<Vec<LiveSegment>, String> {
     let input = PathBuf::from(&file_path);
     if !input.exists() {
@@ -421,6 +422,7 @@ async fn transcribe_media_file(
             &model_path,
             &samples,
             &language,
+            initial_prompt.as_deref(),
             backend,
             Some(move |pct: i32| {
                 let mapped = 15 + ((pct.clamp(0, 100) * 85) / 100);
@@ -483,6 +485,7 @@ fn start_live_capture(
     model_id: String,
     backend: ComputeBackend,
     language: Option<String>,
+    initial_prompt: Option<String>,
 ) -> Result<(), String> {
     let model_path = models_dir().join(&model_id);
     if !model_path.exists() {
@@ -495,6 +498,7 @@ fn start_live_capture(
         model_path,
         backend,
         language.unwrap_or_else(|| "fa".to_string()),
+        initial_prompt,
     )
 }
 

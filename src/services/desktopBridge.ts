@@ -1,5 +1,6 @@
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { getCurrentWebview } from '@tauri-apps/api/webview';
 import type {
   AudioSourceKind,
   ComputeBackend,
@@ -191,6 +192,7 @@ export async function transcribeMediaFile(params: {
   modelId: string;
   backend: ComputeBackend;
   language: string;
+  initialPrompt?: string;
 }): Promise<TranscriptSegment[]> {
   if (!isTauriDesktop()) {
     throw new Error('موتور آفلاین whisper.cpp در نسخه دسکتاپ اجرا می‌شود.');
@@ -217,6 +219,7 @@ export async function startLiveAudioCapture(params: {
   modelId: string;
   backend: ComputeBackend;
   language?: string;
+  initialPrompt?: string;
 }): Promise<void> {
   if (!isTauriDesktop()) {
     throw new Error('ضبط WASAPI Loopback صدای مرورگر/سیستم مخصوص نسخه دسکتاپ Windows 11 است.');
@@ -227,6 +230,30 @@ export async function startLiveAudioCapture(params: {
 export async function stopLiveAudioCapture(): Promise<void> {
   if (!isTauriDesktop()) return;
   return invoke('stop_live_capture');
+}
+
+export type TauriFileDropPayload =
+  | { type: 'enter'; paths: string[] }
+  | { type: 'over' }
+  | { type: 'leave' }
+  | { type: 'drop'; paths: string[] };
+
+export async function listenTauriFileDrop(
+  handler: (payload: TauriFileDropPayload) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriDesktop()) return () => {};
+  return getCurrentWebview().onDragDropEvent((event) => {
+    const p = event.payload;
+    if (p.type === 'enter') {
+      handler({ type: 'enter', paths: p.paths });
+    } else if (p.type === 'over') {
+      handler({ type: 'over' });
+    } else if (p.type === 'drop') {
+      handler({ type: 'drop', paths: p.paths });
+    } else {
+      handler({ type: 'leave' });
+    }
+  });
 }
 
 export async function listenDownloadProgress(

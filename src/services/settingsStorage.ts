@@ -6,7 +6,7 @@ import type {
   TranscriptionOptions,
 } from '../types/transcription';
 
-export const APP_VERSION = '0.2.0';
+export const APP_VERSION = '0.3.0';
 
 export type TranscriptionLanguage = 'fa' | 'auto';
 
@@ -28,6 +28,7 @@ const DRAFT_SEGMENTS_STORAGE_KEY = 'navanevis.draft.segments.v1';
 
 export const DEFAULT_TRANSCRIPTION_OPTIONS: TranscriptionOptions = {
   verbatimMode: 'clean',
+  toneMode: 'natural',
   timestampCadence: 'speaker_change',
   applyPersianNumbers: true,
   applyPersianOrthography: true,
@@ -97,6 +98,10 @@ export function sanitizePersistedSettings(
 
   const options: TranscriptionOptions = {
     verbatimMode: rawOpts.verbatimMode === 'full' ? 'full' : 'clean',
+    toneMode:
+      rawOpts.toneMode === 'colloquial' || rawOpts.toneMode === 'formal'
+        ? rawOpts.toneMode
+        : 'natural',
     timestampCadence:
       typeof rawOpts.timestampCadence === 'string' && validCadences.has(rawOpts.timestampCadence)
         ? (rawOpts.timestampCadence as TranscriptionOptions['timestampCadence'])

@@ -2,13 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applyCleanVerbatimCleanup,
+  applyColloquialPersianRegister,
+  applyFormalPersianRegister,
   applyGoTranscriptOrthography,
   applyPersianNumbersAndUnits,
   applyRulesToSegments,
+  buildWhisperPromptForTone,
   computeScrubbedTimestampSeconds,
   extractBasename,
   findSegmentForTime,
   formatTimestamp,
+  isModelBinaryFilename,
+  isSupportedMediaFilename,
   matchCatalogModel,
   splitLongParagraphs,
   validateDocumentCompliance,
@@ -114,6 +119,7 @@ test('Clean Verbatim strips vocal fillers and stutters while Full Verbatim prese
   ];
   const commonOpts: TranscriptionOptions = {
     verbatimMode: 'clean',
+    toneMode: 'natural',
     timestampCadence: 'speaker_change',
     applyPersianNumbers: true,
     applyPersianOrthography: true,
@@ -125,6 +131,39 @@ test('Clean Verbatim strips vocal fillers and stutters while Full Verbatim prese
   const fullOut = applyRulesToSegments(baseSegs, { ...commonOpts, verbatimMode: 'full' });
   assert.equal(cleanOut[0].text.includes('اوم'), false);
   assert.equal(fullOut[0].text.includes('اوم'), true);
+});
+
+test('Colloquial & Formal tone register rules convert accurately without corrupting loanwords or roots', () => {
+  const userExample = 'مدام باید از این اداره به آن اداره برند';
+  assert.equal(
+    applyColloquialPersianRegister(userExample),
+    'مدام باید از این اداره به اون اداره برن',
+  );
+
+  // Must preserve noun "برند" (brand) and roots like "ایران" / "مانند"
+  const protectedSample = 'یک برند معروف تجاری در ایران مانند گذشته فعالیت می‌کنند.';
+  const coll = applyColloquialPersianRegister(protectedSample);
+  assert.match(coll, /یک برند معروف تجاری/);
+  assert.match(coll, /در ایران مانند گذشته/);
+  assert.match(coll, /می‌کنن/);
+
+  // Symmetric colloquial -> formal conversion
+  const spoken = 'اونا می‌خوان برن اونجا و می‌گن که اگه بشه بعداً میان.';
+  assert.equal(
+    applyFormalPersianRegister(spoken),
+    'آن‌ها می‌خواهند بروند آنجا و می‌گویند که اگر بشود بعداً می‌آیند.',
+  );
+
+  // Tone prompts & drag-drop filename classification
+  assert.equal(buildWhisperPromptForTone('natural'), undefined);
+  assert.match(buildWhisperPromptForTone('colloquial') ?? '', /می‌خوایم/);
+  assert.match(buildWhisperPromptForTone('formal') ?? '', /می‌خواهیم/);
+
+  assert.equal(isSupportedMediaFilename('C:\\Audio\\podcast.MP3'), true);
+  assert.equal(isSupportedMediaFilename('/tmp/interview.mkv'), true);
+  assert.equal(isSupportedMediaFilename('ggml-persian.bin'), false);
+  assert.equal(isModelBinaryFilename('ggml-persian-v3-turbo.BIN'), true);
+  assert.equal(isModelBinaryFilename('audio.wav'), false);
 });
 
 test('Rule 16 & 17: converts numbers < 10 to words, >= 10 to Persian digits, percentages to درصد, and keeps time/date/address intact', () => {
@@ -207,6 +246,7 @@ test('applyRulesToSegments inserts timestamps on cadence and marks long pauses',
   ];
   const options: TranscriptionOptions = {
     verbatimMode: 'clean',
+    toneMode: 'natural',
     timestampCadence: 'every_10s',
     applyPersianNumbers: true,
     applyPersianOrthography: true,

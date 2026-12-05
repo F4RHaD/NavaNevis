@@ -8,11 +8,12 @@ import {
   startLiveAudioCapture,
   stopLiveAudioCapture,
 } from '../services/desktopBridge';
-import { formatTimestamp } from '../rules/gotranscript';
+import { buildWhisperPromptForTone, formatTimestamp } from '../rules/gotranscript';
 import type {
   AudioSourceKind,
   ComputeBackend,
   ModelSpec,
+  SpeechToneMode,
   TranscriptSegment,
 } from '../types/transcription';
 
@@ -22,6 +23,7 @@ interface Props {
   onGoToModels: () => void;
   backend: ComputeBackend;
   transcriptionLanguage: string;
+  toneMode: SpeechToneMode;
   onSendToWorkbench: (segments: TranscriptSegment[]) => void;
 }
 
@@ -31,6 +33,7 @@ export const LiveCaptureView: React.FC<Props> = ({
   onGoToModels,
   backend,
   transcriptionLanguage,
+  toneMode,
   onSendToWorkbench,
 }) => {
   const [source, setSource] = useState<AudioSourceKind>('mic_and_loopback');
@@ -129,6 +132,7 @@ export const LiveCaptureView: React.FC<Props> = ({
           modelId: selectedModel.filename,
           backend,
           language: transcriptionLanguage,
+          initialPrompt: buildWhisperPromptForTone(toneMode),
         });
         setIsRecording(true);
       } catch (err) {

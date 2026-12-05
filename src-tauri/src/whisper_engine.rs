@@ -113,6 +113,7 @@ pub fn transcribe_pcm_with_context<F>(
     ctx: &WhisperContext,
     samples: &[f32],
     language: &str,
+    initial_prompt: Option<&str>,
     on_progress: Option<F>,
 ) -> Result<Vec<LiveSegment>, String>
 where
@@ -129,6 +130,12 @@ where
         params.set_language(None);
     } else {
         params.set_language(Some(language));
+    }
+    if let Some(prompt) = initial_prompt {
+        let trimmed_prompt = prompt.trim();
+        if !trimmed_prompt.is_empty() {
+            params.set_initial_prompt(trimmed_prompt);
+        }
     }
     params.set_translate(false);
     // Disable temperature fallback per givia/whisper-large-v3-turbo-persian recommendation
@@ -177,6 +184,7 @@ pub fn transcribe_pcm_segments<F>(
     model_path: &Path,
     samples: &[f32],
     language: &str,
+    initial_prompt: Option<&str>,
     backend: ComputeBackend,
     on_progress: Option<F>,
 ) -> Result<Vec<LiveSegment>, String>
@@ -184,7 +192,7 @@ where
     F: FnMut(i32) + 'static,
 {
     let ctx = load_whisper_context(model_path, backend)?;
-    transcribe_pcm_with_context(&ctx, samples, language, on_progress)
+    transcribe_pcm_with_context(&ctx, samples, language, initial_prompt, on_progress)
 }
 
 #[cfg(not(any(feature = "whisper-cpu", feature = "whisper-vulkan", feature = "whisper-cuda")))]
@@ -203,6 +211,7 @@ pub fn transcribe_pcm_with_context<F>(
     _ctx: &WhisperContext,
     _samples: &[f32],
     _language: &str,
+    _initial_prompt: Option<&str>,
     _on_progress: Option<F>,
 ) -> Result<Vec<LiveSegment>, String>
 where
@@ -216,6 +225,7 @@ pub fn transcribe_pcm_segments<F>(
     _model_path: &Path,
     _samples: &[f32],
     _language: &str,
+    _initial_prompt: Option<&str>,
     _backend: ComputeBackend,
     _on_progress: Option<F>,
 ) -> Result<Vec<LiveSegment>, String>

@@ -1,5 +1,7 @@
 export type VerbatimMode = 'clean' | 'full';
 
+export type SpeechToneMode = 'natural' | 'colloquial' | 'formal';
+
 export type TimestampCadence =
   | 'none'
   | 'every_10s'
@@ -25,6 +27,7 @@ export interface TranscriptSegment {
 
 export interface TranscriptionOptions {
   verbatimMode: VerbatimMode;
+  toneMode: SpeechToneMode;
   timestampCadence: TimestampCadence;
   applyPersianNumbers: boolean;
   applyPersianOrthography: boolean;

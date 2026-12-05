@@ -266,6 +266,19 @@ export default function App() {
     };
   }, []);
 
+  // Prevent accidental browser/webview navigation if a file is dropped outside a specific dropzone
+  useEffect(() => {
+    const preventFileDropNav = (e: DragEvent) => {
+      e.preventDefault();
+    };
+    window.addEventListener('dragover', preventFileDropNav);
+    window.addEventListener('drop', preventFileDropNav);
+    return () => {
+      window.removeEventListener('dragover', preventFileDropNav);
+      window.removeEventListener('drop', preventFileDropNav);
+    };
+  }, []);
+
   const navItems: Array<{ id: ActiveTab; label: string; icon: typeof FileAudio }> = [
     { id: 'workbench', label: 'میز کار ترانویسی', icon: FileAudio },
     { id: 'live', label: 'ضبط آنلاین و ویندوز', icon: Radio },
@@ -357,6 +370,7 @@ export default function App() {
           {/* Keep workbench and live capture mounted so switching tabs never loses selected file or live recording */}
           <div className={activeTab === 'workbench' ? 'block' : 'hidden'}>
             <TranscriptionWorkbench
+              isActiveTab={activeTab === 'workbench'}
               segments={segments}
               setSegments={setSegments}
               options={options}
@@ -378,6 +392,7 @@ export default function App() {
               onGoToModels={() => setActiveTab('models')}
               backend={backend}
               transcriptionLanguage={transcriptionLanguage}
+              toneMode={options.toneMode}
               onSendToWorkbench={(captured) => {
                 setSegments((prev) => [...prev, ...captured]);
                 setActiveTab('workbench');
@@ -387,6 +402,7 @@ export default function App() {
 
           {activeTab === 'models' && (
             <ModelManagerView
+              isActiveTab={activeTab === 'models'}
               catalog={allModels}
               selectedModelId={selectedModel.id}
               downloadConnections={downloadConnections}

@@ -13,14 +13,19 @@ import {
   RotateCw,
   Sparkles,
   Trash2,
+  Upload,
   Users,
   Wand2,
 } from 'lucide-react';
 import {
   applyRulesToSegments,
+  buildWhisperPromptForTone,
   computeScrubbedTimestampSeconds,
+  extractBasename,
   findSegmentForTime,
   formatTimestamp,
+  isModelBinaryFilename,
+  isSupportedMediaFilename,
   renderTranscriptAsPlainText,
   renderTranscriptAsSrt,
   validateDocumentCompliance,
@@ -28,6 +33,7 @@ import {
 import { exportTranscriptToDocxBlob } from '../services/docxExport';
 import {
   isTauriDesktop,
+  listenTauriFileDrop,
   listenTranscriptionProgress,
   pickMediaFile,
   resolveMediaPlaybackSrc,
@@ -37,6 +43,7 @@ import {
 import type {
   ComputeBackend,
   ModelSpec,
+  SpeechToneMode,
   TimestampCadence,
   TranscriptSegment,
   TranscriptionOptions,
@@ -44,6 +51,7 @@ import type {
 } from '../types/transcription';
 
 interface Props {
+  isActiveTab: boolean;
   segments: TranscriptSegment[];
   setSegments: React.Dispatch<React.SetStateAction<TranscriptSegment[]>>;
   options: TranscriptionOptions;
@@ -191,6 +199,7 @@ const DocumentLineRow = React.memo<DocumentLineProps>(
 DocumentLineRow.displayName = 'DocumentLineRow';
 
 export const TranscriptionWorkbench: React.FC<Props> = ({
+  isActiveTab,
   segments,
   setSegments,
   options,
@@ -213,6 +222,7 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [autoFollowAudio, setAutoFollowAudio] = useState(true);
+  const [isDraggingOver, setIsDraggingOver] = useState(false);
 
   const [activeSegId, setActiveSegId] = useState<string | null>(segments[0]?.id ?? null);
   const [syncedSegId, setSyncedSegId] = useState<string | null>(segments[0]?.id ?? null);
@@ -375,21 +385,64 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
     [setSegments],
   );
 
-  const loadDesktopMedia = (path: string, name: string) => {
-    if (mediaUrl && mediaIsObjectUrl) URL.revokeObjectURL(mediaUrl);
-    setMediaPath(path);
-    setMediaName(name);
-    setMediaUrl(resolveMediaPlaybackSrc(path));
-    setMediaIsObjectUrl(false);
-    setIsVideo(/\.(mp4|mkv|webm|mov|avi)$/i.test(name));
-    setCurrentTime(0);
-    setDuration(0);
-    setIsPlaying(false);
-    setProgressInfo(null);
-    setStatusMessage(
-      `فایل «${name}» بارگذاری شد. برای استخراج متن روی دکمه‌ی «شروع تبدیل گفتار به متن» کلیک کنید.`,
-    );
-  };
+  const loadDesktopMedia = useCallback(
+    (path: string, name: string) => {
+      if (mediaUrl && mediaIsObjectUrl) URL.revokeObjectURL(mediaUrl);
+      setMediaPath(path);
+      setMediaName(name);
+      setMediaUrl(resolveMediaPlaybackSrc(path));
+      setMediaIsObjectUrl(false);
+      setIsVideo(/\.(mp4|mkv|webm|mov|avi)$/i.test(name));
+      setCurrentTime(0);
+      setDuration(0);
+      setIsPlaying(false);
+      setProgressInfo(null);
+      setStatusMessage(
+        `فایل «${name}» بارگذاری شد. برای استخراج متن روی دکمه‌ی «شروع تبدیل گفتار به متن» کلیک کنید.`,
+      );
+    },
+    [mediaUrl, mediaIsObjectUrl],
+  );
+
+  const loadDesktopMediaRef = useRef(loadDesktopMedia);
+  loadDesktopMediaRef.current = loadDesktopMedia;
+
+  // Native Tauri OS Drag & Drop listener when Workbench tab is active
+  useEffect(() => {
+    if (!isTauriDesktop() || !isActiveTab) {
+      setIsDraggingOver(false);
+      return;
+    }
+    let unlisten: (() => void) | undefined;
+    listenTauriFileDrop((payload) => {
+      if (payload.type === 'enter' || payload.type === 'over') {
+        setIsDraggingOver(true);
+      } else if (payload.type === 'leave') {
+        setIsDraggingOver(false);
+      } else if (payload.type === 'drop') {
+        setIsDraggingOver(false);
+        const firstPath = payload.paths[0];
+        if (!firstPath) return;
+        const name = extractBasename(firstPath);
+        if (isSupportedMediaFilename(name)) {
+          loadDesktopMediaRef.current(firstPath, name);
+        } else if (isModelBinaryFilename(name)) {
+          setStatusMessage(
+            `فایل «${name}» یک فایل مدل گفتار به متن است. لطفاً آن را به تب «مدیریت و دانلود مدل‌ها» بکشید و رها کنید.`,
+          );
+        } else {
+          setStatusMessage(
+            `فرمت فایل «${name}» پشتیبانی نمی‌شود. لطفاً فایل صوتی یا تصویری (MP3، WAV، MP4، MKV و...) بکشید.`,
+          );
+        }
+      }
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, [isActiveTab]);
 
   const handleDesktopPickMedia = async () => {
     try {
@@ -401,10 +454,24 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
     }
   };
 
-  const handleBrowserFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
+  const loadBrowserFile = (file: File) => {
+    if (isModelBinaryFilename(file.name)) {
+      setStatusMessage(
+        `فایل «${file.name}» یک فایل مدل گفتار به متن است. لطفاً آن را در تب «مدیریت و دانلود مدل‌ها» رها کنید.`,
+      );
+      return;
+    }
+    if (
+      !file.type.startsWith('audio/') &&
+      !file.type.startsWith('video/') &&
+      !isSupportedMediaFilename(file.name)
+    ) {
+      setStatusMessage(
+        `فرمت فایل «${file.name}» پشتیبانی نمی‌شود. لطفاً فایل صوتی یا تصویری رها کنید.`,
+      );
+      return;
+    }
+
     if (mediaUrl && mediaIsObjectUrl) URL.revokeObjectURL(mediaUrl);
 
     const url = URL.createObjectURL(file);
@@ -417,9 +484,42 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
     setDuration(0);
     setIsPlaying(false);
     setProgressInfo(null);
-    setStatusMessage(
-      `فایل «${file.name}» برای پخش و همگام‌سازی آماده شد.`,
-    );
+    setStatusMessage(`فایل «${file.name}» برای پخش و همگام‌سازی آماده شد.`);
+  };
+
+  const handleBrowserFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    loadBrowserFile(file);
+  };
+
+  const handleBrowserDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (isTauriDesktop()) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (!isDraggingOver) setIsDraggingOver(true);
+  };
+
+  const handleBrowserDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (isTauriDesktop()) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const related = e.relatedTarget as Node | null;
+    if (!related || !e.currentTarget.contains(related)) {
+      setIsDraggingOver(false);
+    }
+  };
+
+  const handleBrowserDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    if (isTauriDesktop()) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDraggingOver(false);
+    const file = e.dataTransfer?.files?.[0];
+    if (file) {
+      loadBrowserFile(file);
+    }
   };
 
   const handleStartTranscription = async () => {
@@ -427,7 +527,7 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
       if (isTauriDesktop()) {
         await handleDesktopPickMedia();
       } else {
-        setStatusMessage('ابتدا یک فایل صوتی یا تصویری انتخاب کنید.');
+        setStatusMessage('ابتدا یک فایل صوتی یا تصویری انتخاب کنید یا بکشید.');
       }
       return;
     }
@@ -447,7 +547,7 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
     }
 
     if (!mediaPath) {
-      setStatusMessage('لطفاً فایل را مجدداً از طریق دکمه‌ی «انتخاب فایل صوتی یا تصویری» انتخاب کنید.');
+      setStatusMessage('لطفاً فایل را مجدداً از طریق دکمه‌ی «انتخاب فایل صوتی یا تصویری» یا کشیدن روی صفحه وارد کنید.');
       return;
     }
 
@@ -461,6 +561,7 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
         modelId: selectedModel.filename,
         backend,
         language: transcriptionLanguage,
+        initialPrompt: buildWhisperPromptForTone(options.toneMode),
       });
 
       const formatted = autoApplyRulesAfterTranscribe
@@ -705,9 +806,45 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
   const totalChars = segments.reduce((acc, s) => acc + s.text.length, 0);
 
   return (
-    <div className="space-y-6">
+    <div
+      onDragEnter={handleBrowserDragOver}
+      onDragOver={handleBrowserDragOver}
+      onDragLeave={handleBrowserDragLeave}
+      onDrop={handleBrowserDrop}
+      className="space-y-6 relative"
+    >
       {/* Media Loader & Rules Control Surface */}
-      <section className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 space-y-5">
+      <section
+        className={`rounded-xl border bg-white dark:bg-zinc-900 p-5 space-y-5 transition-colors ${
+          isDraggingOver
+            ? 'border-blue-500 ring-2 ring-blue-500/25 bg-blue-50/40 dark:bg-blue-950/20'
+            : 'border-zinc-200 dark:border-zinc-800'
+        }`}
+      >
+        {/* Drag & Drop Quick Strip */}
+        <div
+          data-testid="workbench-dropzone"
+          className={`rounded-lg border border-dashed px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs transition-colors ${
+            isDraggingOver
+              ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/40 text-blue-900 dark:text-blue-200'
+              : 'border-zinc-300 dark:border-zinc-700 bg-zinc-50/70 dark:bg-zinc-950/50 text-zinc-600 dark:text-zinc-300'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <Upload className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+            <span className="truncate">
+              {isDraggingOver
+                ? 'فایل را رها کنید تا بلافاصله بارگذاری شود...'
+                : mediaName
+                  ? `فایل بارگذاری‌شده: «${mediaName}» — برای تعویض، فایل جدیدی بکشید و اینجا رها کنید.`
+                  : 'فایل صوتی یا تصویری را بکشید و در هر جای این صفحه رها کنید (MP3، WAV، M4A، MP4، MKV...)'}
+            </span>
+          </div>
+          <span className="font-mono text-[11px] text-zinc-400 shrink-0" dir="ltr">
+            Drag &amp; Drop
+          </span>
+        </div>
+
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-200 dark:border-zinc-800 pb-4">
           <div className="flex flex-wrap items-center gap-2.5">
             {isTauriDesktop() ? (
@@ -780,7 +917,7 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
         </div>
 
         {/* Transcription Rule Options Grid */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           <div>
             <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5">
               سبک ترانویسی (نوع متن)
@@ -810,6 +947,30 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
 
           <div>
             <label
+              htmlFor="tone-mode-select"
+              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5"
+            >
+              لحن نوشتار (محاوره‌ای / کتابی)
+            </label>
+            <select
+              id="tone-mode-select"
+              value={options.toneMode}
+              onChange={(e) =>
+                setOptions((o) => ({ ...o, toneMode: e.target.value as SpeechToneMode }))
+              }
+              className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-3 py-2 text-sm text-zinc-900 dark:text-zinc-100"
+            >
+              <option value="natural">پیش‌فرض مدل (بدون تغییر لحن)</option>
+              <option value="colloquial">محاوره‌ای تهرانی (اون، برن، می‌خوام...)</option>
+              <option value="formal">رسمی / کتابی (آن، بروند، می‌خواهم...)</option>
+            </select>
+            <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1">
+              هدایت مدل هنگام تبدیل + تبدیل آفلاین واژه‌ها هنگام زدن «اعمال قواعد شیوه‌نامه».
+            </p>
+          </div>
+
+          <div>
+            <label
               htmlFor="cadence-select"
               className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5"
             >
@@ -831,7 +992,7 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
             </select>
           </div>
 
-          <div className="lg:col-span-2 flex flex-wrap items-center gap-x-5 gap-y-2 pt-4 lg:pt-5">
+          <div className="md:col-span-2 lg:col-span-3 flex flex-wrap items-center gap-x-6 gap-y-2 pt-1">
             <label className="inline-flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300 cursor-pointer">
               <input
                 type="checkbox"

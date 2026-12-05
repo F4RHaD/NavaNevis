@@ -93,6 +93,7 @@ pub fn start_capture(
     model_path: std::path::PathBuf,
     backend: ComputeBackend,
     language: String,
+    initial_prompt: Option<String>,
 ) -> Result<(), String> {
     let stop_flag = Arc::new(AtomicBool::new(false));
     {
@@ -311,6 +312,7 @@ pub fn start_capture(
                 &ctx,
                 &samples,
                 &language,
+                initial_prompt.as_deref(),
                 None,
             ) {
                 Ok(segs) => {
