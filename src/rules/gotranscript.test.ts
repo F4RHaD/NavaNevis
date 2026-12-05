@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  applyCleanVerbatimCleanup,
   applyGoTranscriptOrthography,
   applyPersianNumbersAndUnits,
   applyRulesToSegments,
@@ -67,12 +68,16 @@ test('matchCatalogModel identifies imported models by SHA-256 or Windows/POSIX f
   assert.equal(custom, null);
 });
 
-test('sanitizePersistedSettings preserves valid user choices and falls back safely', () => {
+test('sanitizePersistedSettings preserves valid user choices including downloadConnections and falls back safely', () => {
   const valid = sanitizePersistedSettings(
     {
       isDark: true,
       selectedModelId: 'nezamisafa-whisper-persian-v4-q8',
       backend: 'vulkan',
+      downloadConnections: 8,
+      transcriptionLanguage: 'auto',
+      autoApplyRulesAfterTranscribe: false,
+      seekStepSeconds: 10,
       options: { verbatimMode: 'full', timestampCadence: 'every_30s', applyPersianNumbers: false },
     },
     'givia-whisper-v3-turbo-fa-f16',
@@ -80,14 +85,46 @@ test('sanitizePersistedSettings preserves valid user choices and falls back safe
   assert.equal(valid.isDark, true);
   assert.equal(valid.selectedModelId, 'nezamisafa-whisper-persian-v4-q8');
   assert.equal(valid.backend, 'vulkan');
+  assert.equal(valid.downloadConnections, 8);
+  assert.equal(valid.transcriptionLanguage, 'auto');
+  assert.equal(valid.autoApplyRulesAfterTranscribe, false);
+  assert.equal(valid.seekStepSeconds, 10);
   assert.equal(valid.options.verbatimMode, 'full');
   assert.equal(valid.options.timestampCadence, 'every_30s');
   assert.equal(valid.options.applyPersianNumbers, false);
   assert.equal(valid.options.applyPersianOrthography, true);
 
-  const corrupt = sanitizePersistedSettings({ backend: 'invalid-gpu' }, 'givia-whisper-v3-turbo-fa-f16');
+  const corrupt = sanitizePersistedSettings(
+    { backend: 'invalid-gpu', downloadConnections: 99, seekStepSeconds: 99 },
+    'givia-whisper-v3-turbo-fa-f16',
+  );
   assert.equal(corrupt.backend, 'auto');
+  assert.equal(corrupt.downloadConnections, 6);
+  assert.equal(corrupt.seekStepSeconds, 5);
   assert.equal(corrupt.selectedModelId, 'givia-whisper-v3-turbo-fa-f16');
+});
+
+test('Clean Verbatim strips vocal fillers and stutters while Full Verbatim preserves them', () => {
+  const sample = 'اوم، من من م-م-می‌خواهم درباره امم این موضوع صحبت کنم [خنده].';
+  const cleaned = applyCleanVerbatimCleanup(sample);
+  assert.equal(cleaned, 'من می‌خواهم درباره این موضوع صحبت کنم [خنده].');
+
+  const baseSegs: TranscriptSegment[] = [
+    { id: '1', startSec: 0, endSec: 5, speaker: 'گوینده‌ی ۱', text: sample },
+  ];
+  const commonOpts: TranscriptionOptions = {
+    verbatimMode: 'clean',
+    timestampCadence: 'speaker_change',
+    applyPersianNumbers: true,
+    applyPersianOrthography: true,
+    enforceMaxParagraphLength: true,
+    removeExclamationMarks: true,
+    insertSilenceMarkers: true,
+  };
+  const cleanOut = applyRulesToSegments(baseSegs, { ...commonOpts, verbatimMode: 'clean' });
+  const fullOut = applyRulesToSegments(baseSegs, { ...commonOpts, verbatimMode: 'full' });
+  assert.equal(cleanOut[0].text.includes('اوم'), false);
+  assert.equal(fullOut[0].text.includes('اوم'), true);
 });
 
 test('Rule 16 & 17: converts numbers < 10 to words, >= 10 to Persian digits, percentages to درصد, and keeps time/date/address intact', () => {

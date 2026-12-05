@@ -94,20 +94,28 @@ jobs:
           $feature = if ("${{ inputs.backend }}" -eq "cpu") { "whisper-cpu" } else { "whisper-vulkan" }
           npx tauri build --target x86_64-pc-windows-msvc -- --features $feature
 
+      - name: Read app version from tauri.conf.json
+        id: meta
+        shell: pwsh
+        run: |
+          $conf = Get-Content "src-tauri\tauri.conf.json" -Raw | ConvertFrom-Json
+          "version=$($conf.version)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
       - name: Upload Windows Installers (.exe / .msi) to Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: NavaNevis-windows-x64
+          name: NavaNevis-windows-x64-v${{ steps.meta.outputs.version }}
           path: |
             src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
             src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi
 
-      - name: Publish Windows Installers to GitHub Releases
+      - name: Publish Versioned Windows Installer to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.1.0-latest
-          name: NavaNevis Windows 11 x64 (Latest Build)
-          prerelease: true
+          tag_name: v${{ steps.meta.outputs.version }}
+          name: NavaNevis v${{ steps.meta.outputs.version }} — Windows 11 x64
+          generate_release_notes: true
+          prerelease: false
           make_latest: true
           files: |
             src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe

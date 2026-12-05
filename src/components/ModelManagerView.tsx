@@ -22,6 +22,7 @@ import type { ModelRuntimeState, ModelSpec } from '../types/transcription';
 interface Props {
   catalog: ModelSpec[];
   selectedModelId: string;
+  downloadConnections: number;
   runtimeMap: Record<string, ModelRuntimeState>;
   setRuntimeMap: React.Dispatch<React.SetStateAction<Record<string, ModelRuntimeState>>>;
   onSelectModel: (model: ModelSpec) => void;
@@ -29,8 +30,6 @@ interface Props {
   onRemoveCustomModel: (modelId: string) => void;
   onRefreshInstalled: () => Promise<void>;
 }
-
-const DEFAULT_PARALLEL_CONNECTIONS = 6;
 
 function formatBytes(bytes: number): string {
   if (!bytes) return '0 B';
@@ -66,6 +65,7 @@ async function checkBrowserGgmlHeader(file: File): Promise<string | null> {
 export const ModelManagerView: React.FC<Props> = ({
   catalog,
   selectedModelId,
+  downloadConnections,
   runtimeMap,
   setRuntimeMap,
   onSelectModel,
@@ -91,7 +91,7 @@ export const ModelManagerView: React.FC<Props> = ({
       url: model.downloadUrl,
       filename: model.filename,
       expectedSha256: model.sha256,
-      connections: DEFAULT_PARALLEL_CONNECTIONS,
+      connections: downloadConnections,
     });
   };
 

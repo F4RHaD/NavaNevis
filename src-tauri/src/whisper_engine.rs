@@ -125,7 +125,11 @@ where
         .map_err(|e| format!("خطا در ساخت WhisperState: {e}"))?;
 
     let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
-    params.set_language(Some(language));
+    if language.trim().eq_ignore_ascii_case("auto") || language.trim().is_empty() {
+        params.set_language(None);
+    } else {
+        params.set_language(Some(language));
+    }
     params.set_translate(false);
     // Disable temperature fallback per givia/whisper-large-v3-turbo-persian recommendation
     params.set_temperature_inc(0.0);

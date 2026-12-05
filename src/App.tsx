@@ -23,12 +23,14 @@ import {
   saveAppSettingsToDisk,
 } from './services/desktopBridge';
 import {
+  APP_VERSION,
   loadDraftSegments,
   loadLocalSettings,
   sanitizePersistedSettings,
   saveDraftSegments,
   saveLocalSettings,
   type PersistedAppSettings,
+  type TranscriptionLanguage,
 } from './services/settingsStorage';
 import type {
   ComputeBackend,
@@ -67,6 +69,18 @@ export default function App() {
     initialSettings.selectedModelId,
   );
   const [backend, setBackend] = useState<ComputeBackend>(initialSettings.backend);
+  const [downloadConnections, setDownloadConnections] = useState<number>(
+    initialSettings.downloadConnections,
+  );
+  const [transcriptionLanguage, setTranscriptionLanguage] = useState<TranscriptionLanguage>(
+    initialSettings.transcriptionLanguage,
+  );
+  const [autoApplyRulesAfterTranscribe, setAutoApplyRulesAfterTranscribe] = useState<boolean>(
+    initialSettings.autoApplyRulesAfterTranscribe,
+  );
+  const [seekStepSeconds, setSeekStepSeconds] = useState<3 | 5 | 10>(
+    initialSettings.seekStepSeconds,
+  );
   const [options, setOptions] = useState<TranscriptionOptions>(initialSettings.options);
   const [hardware, setHardware] = useState<HardwareCapabilities | null>(null);
   const [runtimeMap, setRuntimeMap] = useState<Record<string, ModelRuntimeState>>(() =>
@@ -78,6 +92,8 @@ export default function App() {
     () => [...PERSIAN_MODEL_CATALOG, ...customModels],
     [customModels],
   );
+  const allModelsRef = useRef<ModelSpec[]>(allModels);
+  allModelsRef.current = allModels;
 
   const selectedModel = useMemo(
     () => allModels.find((m) => m.id === selectedModelId) ?? PERSIAN_MODEL_CATALOG[0],
@@ -107,6 +123,10 @@ export default function App() {
           setIsDark(parsed.isDark);
           setSelectedModelId(parsed.selectedModelId);
           setBackend(parsed.backend);
+          setDownloadConnections(parsed.downloadConnections);
+          setTranscriptionLanguage(parsed.transcriptionLanguage);
+          setAutoApplyRulesAfterTranscribe(parsed.autoApplyRulesAfterTranscribe);
+          setSeekStepSeconds(parsed.seekStepSeconds);
           setOptions(parsed.options);
           setCustomModels(parsed.customModels);
         } catch {
@@ -134,6 +154,10 @@ export default function App() {
       isDark,
       selectedModelId,
       backend,
+      downloadConnections,
+      transcriptionLanguage,
+      autoApplyRulesAfterTranscribe,
+      seekStepSeconds,
       options,
       customModels,
       browserInstalledModels,
@@ -142,21 +166,31 @@ export default function App() {
     if (hasLoadedDiskSettings && isTauriDesktop()) {
       void saveAppSettingsToDisk(JSON.stringify(payload, null, 2));
     }
-  }, [isDark, selectedModelId, backend, options, customModels, runtimeMap, hasLoadedDiskSettings]);
+  }, [
+    isDark,
+    selectedModelId,
+    backend,
+    downloadConnections,
+    transcriptionLanguage,
+    autoApplyRulesAfterTranscribe,
+    seekStepSeconds,
+    options,
+    customModels,
+    runtimeMap,
+    hasLoadedDiskSettings,
+  ]);
 
   // Autosave working transcript draft
   useEffect(() => {
     saveDraftSegments(segments);
   }, [segments]);
 
-  // Hardware detection + installed models discovery + download progress subscription
   const refreshInstalledModels = async () => {
     if (!isTauriDesktop()) return;
     try {
       const installed = await listInstalledModels();
       setRuntimeMap((prev) => {
         const next: Record<string, ModelRuntimeState> = {};
-        // Keep active non-installed states (downloading/paused/verifying/error)
         for (const [k, v] of Object.entries(prev)) {
           if (v.status !== 'installed') {
             next[k] = v;
@@ -165,7 +199,6 @@ export default function App() {
         return { ...next, ...installed };
       });
 
-      // Automatically surface any custom .bin files present in models_dir
       const knownFilenames = new Set(
         PERSIAN_MODEL_CATALOG.map((m) => m.filename.toLowerCase()),
       );
@@ -218,9 +251,7 @@ export default function App() {
     listenDownloadProgress(({ modelId, state }) => {
       setRuntimeMap((prev) => {
         const next = { ...prev, [modelId]: state };
-        const matched = [...PERSIAN_MODEL_CATALOG, ...customModels].find(
-          (m) => m.id === modelId,
-        );
+        const matched = allModelsRef.current.find((m) => m.id === modelId);
         if (matched) {
           next[matched.filename] = state;
         }
@@ -239,7 +270,7 @@ export default function App() {
     { id: 'workbench', label: 'میز کار ترانویسی', icon: FileAudio },
     { id: 'live', label: 'ضبط آنلاین و ویندوز', icon: Radio },
     { id: 'models', label: 'مدیریت و دانلود مدل‌ها', icon: Download },
-    { id: 'settings', label: 'سخت‌افزار و شیوه‌نامه', icon: Cpu },
+    { id: 'settings', label: 'تنظیمات و شیوه‌نامه', icon: Cpu },
   ];
 
   return (
@@ -249,9 +280,12 @@ export default function App() {
       {/* Sidebar Navigation */}
       <aside className="w-full lg:w-72 shrink-0 border-b lg:border-b-0 lg:border-l border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-4 flex flex-col justify-between gap-4">
         <div className="space-y-6">
-          <div className="px-2 pt-1">
+          <div className="px-2 pt-1 flex items-center justify-between">
             <span className="text-lg font-bold tracking-tight text-zinc-900 dark:text-zinc-100">
               نوانویس
+            </span>
+            <span className="font-mono text-[11px] text-zinc-400" dir="ltr">
+              v{APP_VERSION}
             </span>
           </div>
 
@@ -320,7 +354,8 @@ export default function App() {
         </header>
 
         <main className="flex-1 p-6 max-w-7xl w-full mx-auto">
-          {activeTab === 'workbench' && (
+          {/* Keep workbench and live capture mounted so switching tabs never loses selected file or live recording */}
+          <div className={activeTab === 'workbench' ? 'block' : 'hidden'}>
             <TranscriptionWorkbench
               segments={segments}
               setSegments={setSegments}
@@ -330,26 +365,31 @@ export default function App() {
               isSelectedModelInstalled={isSelectedModelInstalled}
               onGoToModels={() => setActiveTab('models')}
               backend={backend}
+              transcriptionLanguage={transcriptionLanguage}
+              autoApplyRulesAfterTranscribe={autoApplyRulesAfterTranscribe}
+              seekStepSeconds={seekStepSeconds}
             />
-          )}
+          </div>
 
-          {activeTab === 'live' && (
+          <div className={activeTab === 'live' ? 'block' : 'hidden'}>
             <LiveCaptureView
               selectedModel={selectedModel}
               isSelectedModelInstalled={isSelectedModelInstalled}
               onGoToModels={() => setActiveTab('models')}
               backend={backend}
+              transcriptionLanguage={transcriptionLanguage}
               onSendToWorkbench={(captured) => {
                 setSegments((prev) => [...prev, ...captured]);
                 setActiveTab('workbench');
               }}
             />
-          )}
+          </div>
 
           {activeTab === 'models' && (
             <ModelManagerView
               catalog={allModels}
               selectedModelId={selectedModel.id}
+              downloadConnections={downloadConnections}
               runtimeMap={runtimeMap}
               setRuntimeMap={setRuntimeMap}
               onSelectModel={(model) => setSelectedModelId(model.id)}
@@ -382,6 +422,15 @@ export default function App() {
               hardware={hardware}
               backend={backend}
               setBackend={setBackend}
+              downloadConnections={downloadConnections}
+              setDownloadConnections={setDownloadConnections}
+              transcriptionLanguage={transcriptionLanguage}
+              setTranscriptionLanguage={setTranscriptionLanguage}
+              autoApplyRulesAfterTranscribe={autoApplyRulesAfterTranscribe}
+              setAutoApplyRulesAfterTranscribe={setAutoApplyRulesAfterTranscribe}
+              seekStepSeconds={seekStepSeconds}
+              setSeekStepSeconds={setSeekStepSeconds}
+              onResetDraft={() => setSegments(SAMPLE_TRANSCRIPT_SEGMENTS)}
             />
           )}
         </main>

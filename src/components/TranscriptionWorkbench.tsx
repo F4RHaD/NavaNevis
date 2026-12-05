@@ -52,6 +52,9 @@ interface Props {
   isSelectedModelInstalled: boolean;
   onGoToModels: () => void;
   backend: ComputeBackend;
+  transcriptionLanguage: string;
+  autoApplyRulesAfterTranscribe: boolean;
+  seekStepSeconds: 3 | 5 | 10;
 }
 
 const QUICK_TAGS = [
@@ -196,6 +199,9 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
   isSelectedModelInstalled,
   onGoToModels,
   backend,
+  transcriptionLanguage,
+  autoApplyRulesAfterTranscribe,
+  seekStepSeconds,
 }) => {
   const [mediaUrl, setMediaUrl] = useState<string | null>(null);
   const [mediaIsObjectUrl, setMediaIsObjectUrl] = useState(false);
@@ -454,10 +460,12 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
         filePath: mediaPath,
         modelId: selectedModel.filename,
         backend,
-        language: 'fa',
+        language: transcriptionLanguage,
       });
 
-      const formatted = applyRulesToSegments(rawSegments, options);
+      const formatted = autoApplyRulesAfterTranscribe
+        ? applyRulesToSegments(rawSegments, options)
+        : rawSegments;
       setSegments(formatted);
       setActiveSegId(formatted[0]?.id ?? null);
       setSyncedSegId(formatted[0]?.id ?? null);
@@ -793,6 +801,11 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
                 </button>
               ))}
             </div>
+            <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1">
+              {options.verbatimMode === 'clean'
+                ? 'با اعمال قواعد شیوه‌نامه (یا پس از تبدیل)، آواهای تردید و لکنت حذف می‌شوند.'
+                : 'عین کلمات، تپق‌ها و آواهای گفتاری بدون حذف حفظ می‌شوند.'}
+            </p>
           </div>
 
           <div>
@@ -947,24 +960,24 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
 
               <button
                 type="button"
-                onClick={() => seekMedia(currentTime - 5, isPlaying, true)}
-                aria-label="عقب‌گرد ۵ ثانیه"
-                title="۵ ثانیه قبل"
+                onClick={() => seekMedia(currentTime - seekStepSeconds, isPlaying, true)}
+                aria-label={`عقب‌گرد ${seekStepSeconds} ثانیه`}
+                title={`${seekStepSeconds} ثانیه قبل`}
                 className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-xs text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 shrink-0"
               >
-                <RotateCw className="w-3.5 h-3.5" />
-                <span>۵ث</span>
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span dir="ltr">-{seekStepSeconds}s</span>
               </button>
 
               <button
                 type="button"
-                onClick={() => seekMedia(currentTime + 5, isPlaying, true)}
-                aria-label="جلوگرد ۵ ثانیه"
-                title="۵ ثانیه بعد"
+                onClick={() => seekMedia(currentTime + seekStepSeconds, isPlaying, true)}
+                aria-label={`جلوگرد ${seekStepSeconds} ثانیه`}
+                title={`${seekStepSeconds} ثانیه بعد`}
                 className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-xs text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 shrink-0"
               >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>۵ث</span>
+                <RotateCw className="w-3.5 h-3.5" />
+                <span dir="ltr">+{seekStepSeconds}s</span>
               </button>
             </>
           )}

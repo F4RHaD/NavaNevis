@@ -198,10 +198,25 @@ export async function transcribeMediaFile(params: {
   return invoke('transcribe_media_file', params);
 }
 
+export async function getModelsDirPath(): Promise<string | null> {
+  if (!isTauriDesktop()) return null;
+  try {
+    return await invoke<string>('get_models_dir_path');
+  } catch {
+    return null;
+  }
+}
+
+export async function openModelsFolder(): Promise<void> {
+  if (!isTauriDesktop()) return;
+  return invoke('open_models_folder');
+}
+
 export async function startLiveAudioCapture(params: {
   source: AudioSourceKind;
   modelId: string;
   backend: ComputeBackend;
+  language?: string;
 }): Promise<void> {
   if (!isTauriDesktop()) {
     throw new Error('ضبط WASAPI Loopback صدای مرورگر/سیستم مخصوص نسخه دسکتاپ Windows 11 است.');

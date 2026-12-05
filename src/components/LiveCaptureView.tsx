@@ -21,6 +21,7 @@ interface Props {
   isSelectedModelInstalled: boolean;
   onGoToModels: () => void;
   backend: ComputeBackend;
+  transcriptionLanguage: string;
   onSendToWorkbench: (segments: TranscriptSegment[]) => void;
 }
 
@@ -29,6 +30,7 @@ export const LiveCaptureView: React.FC<Props> = ({
   isSelectedModelInstalled,
   onGoToModels,
   backend,
+  transcriptionLanguage,
   onSendToWorkbench,
 }) => {
   const [source, setSource] = useState<AudioSourceKind>('mic_and_loopback');
@@ -126,6 +128,7 @@ export const LiveCaptureView: React.FC<Props> = ({
           source,
           modelId: selectedModel.filename,
           backend,
+          language: transcriptionLanguage,
         });
         setIsRecording(true);
       } catch (err) {

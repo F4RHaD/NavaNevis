@@ -454,12 +454,35 @@ async fn transcribe_media_file(
 }
 
 #[tauri::command]
+fn get_models_dir_path() -> String {
+    models_dir().to_string_lossy().to_string()
+}
+
+#[tauri::command]
+fn open_models_folder() -> Result<(), String> {
+    let dir = models_dir();
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| format!("خطا در باز کردن پوشه مدل‌ها: {e}"))?;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = dir;
+    }
+    Ok(())
+}
+
+#[tauri::command]
 fn start_live_capture(
     app: AppHandle,
     capture_state: State<'_, AudioCaptureState>,
     source: String,
     model_id: String,
     backend: ComputeBackend,
+    language: Option<String>,
 ) -> Result<(), String> {
     let model_path = models_dir().join(&model_id);
     if !model_path.exists() {
@@ -471,6 +494,7 @@ fn start_live_capture(
         source,
         model_path,
         backend,
+        language.unwrap_or_else(|| "fa".to_string()),
     )
 }
 
@@ -496,6 +520,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             load_app_settings,
             save_app_settings,
+            get_models_dir_path,
+            open_models_folder,
             get_hardware_capabilities,
             list_installed_models,
             delete_installed_model,

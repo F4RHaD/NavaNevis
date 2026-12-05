@@ -6,10 +6,18 @@ import type {
   TranscriptionOptions,
 } from '../types/transcription';
 
+export const APP_VERSION = '0.2.0';
+
+export type TranscriptionLanguage = 'fa' | 'auto';
+
 export interface PersistedAppSettings {
   isDark: boolean;
   selectedModelId: string;
   backend: ComputeBackend;
+  downloadConnections: number;
+  transcriptionLanguage: TranscriptionLanguage;
+  autoApplyRulesAfterTranscribe: boolean;
+  seekStepSeconds: 3 | 5 | 10;
   options: TranscriptionOptions;
   customModels: ModelSpec[];
   browserInstalledModels: Record<string, ModelRuntimeState>;
@@ -33,6 +41,10 @@ export function createDefaultSettings(defaultModelId: string): PersistedAppSetti
     isDark: false,
     selectedModelId: defaultModelId,
     backend: 'auto',
+    downloadConnections: 6,
+    transcriptionLanguage: 'fa',
+    autoApplyRulesAfterTranscribe: true,
+    seekStepSeconds: 5,
     options: { ...DEFAULT_TRANSCRIPTION_OPTIONS },
     customModels: [],
     browserInstalledModels: {},
@@ -52,6 +64,23 @@ export function sanitizePersistedSettings(
     typeof obj.backend === 'string' && validBackends.has(obj.backend as ComputeBackend)
       ? (obj.backend as ComputeBackend)
       : fallback.backend;
+
+  const rawConns = Number(obj.downloadConnections);
+  const downloadConnections =
+    Number.isFinite(rawConns) && rawConns >= 1 && rawConns <= 8
+      ? Math.round(rawConns)
+      : fallback.downloadConnections;
+
+  const transcriptionLanguage: TranscriptionLanguage =
+    obj.transcriptionLanguage === 'auto' ? 'auto' : 'fa';
+
+  const autoApplyRulesAfterTranscribe =
+    typeof obj.autoApplyRulesAfterTranscribe === 'boolean'
+      ? obj.autoApplyRulesAfterTranscribe
+      : fallback.autoApplyRulesAfterTranscribe;
+
+  const seekStepSeconds: 3 | 5 | 10 =
+    obj.seekStepSeconds === 3 || obj.seekStepSeconds === 10 ? obj.seekStepSeconds : 5;
 
   const rawOpts =
     obj.options && typeof obj.options === 'object'
@@ -112,6 +141,10 @@ export function sanitizePersistedSettings(
         ? obj.selectedModelId
         : fallback.selectedModelId,
     backend,
+    downloadConnections,
+    transcriptionLanguage,
+    autoApplyRulesAfterTranscribe,
+    seekStepSeconds,
     options,
     customModels,
     browserInstalledModels,

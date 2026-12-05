@@ -92,6 +92,7 @@ pub fn start_capture(
     source: String,
     model_path: std::path::PathBuf,
     backend: ComputeBackend,
+    language: String,
 ) -> Result<(), String> {
     let stop_flag = Arc::new(AtomicBool::new(false));
     {
@@ -309,7 +310,7 @@ pub fn start_capture(
             match whisper_engine::transcribe_pcm_with_context::<fn(i32)>(
                 &ctx,
                 &samples,
-                "fa",
+                &language,
                 None,
             ) {
                 Ok(segs) => {

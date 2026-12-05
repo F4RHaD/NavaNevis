@@ -368,6 +368,52 @@ export function shouldInsertTimestamp(
   return currentSec - lastTimestampSec >= interval;
 }
 
+/**
+ * Clean Verbatim (تروتمیز) deterministic post-processor:
+ * - Removes pure non-lexical vocal hesitation fillers (اوم، امم، اُم، آآآ، اوهوم، هوم، عاا، اهه)
+ * - Collapses hyphenated phonetic stutters (م-م-من -> من، ب-ببین -> ببین)
+ * - Collapses accidental immediate word stutters on short function words (من من -> من، که که -> که)
+ *   while leaving Full Verbatim (تمام‌وکمال) completely untouched.
+ */
+export function applyCleanVerbatimCleanup(text: string): string {
+  const protectedTokens: string[] = [];
+  const stash = (value: string): string => {
+    const idx = protectedTokens.length;
+    protectedTokens.push(value);
+    return `\uE002CLN${idx}\uE003`;
+  };
+
+  let out = text.replace(/\[[^\]]+\]/g, (m) => stash(m));
+
+  // Collapse hyphenated Persian stutters like "م-م-من" or "ب-ببین"
+  out = out.replace(
+    /(^|[\s«(])(?:[\u0600-\u06FF]{1,2}-)+([\u0600-\u06FF]{2,})/gu,
+    '$1$2',
+  );
+
+  // Strip standalone vocal hesitation sounds (اوم، امم، اُم، آآ، اوهوم، هوم، عاا، اهه، اهم)
+  out = out.replace(
+    /(^|[\s،.؟؛:«(])(?:اوم+|اُم+|امم+|آآ+|اوهوم+|هوم+|عاا+|اهه+|اهم)(?=$|[\s،.؟؛:»)])/gu,
+    '$1',
+  );
+
+  // Collapse accidental immediate duplicate short words / particles (excluding emphatic "به به" / "نه نه")
+  out = out.replace(
+    /(^|[\s«(])(من|تو|ما|شما|او|این|اون|یه|یک|که|و|از|در|با|تا|اگر|اگه|خب|یعنی)\s+\2(?=$|[\s،.؟؛:»)])/gu,
+    '$1$2',
+  );
+
+  // Clean orphaned commas or extra whitespace caused by stripped fillers
+  out = out
+    .replace(/\s+([،.؟؛:])/g, '$1')
+    .replace(/^[،\s]+/, '')
+    .replace(/([،.])\s*،+/g, '$1')
+    .replace(/[^\S\n]{2,}/g, ' ')
+    .trim();
+
+  return out.replace(/\uE002CLN(\d+)\uE003/g, (_m, idx: string) => protectedTokens[Number(idx)] ?? '');
+}
+
 export function applyRulesToSegments(
   segments: TranscriptSegment[],
   options: TranscriptionOptions,
@@ -380,6 +426,9 @@ export function applyRulesToSegments(
     const seg = segments[i];
     let text = seg.text;
 
+    if (options.verbatimMode === 'clean') {
+      text = applyCleanVerbatimCleanup(text);
+    }
     if (options.applyPersianOrthography) {
       text = applyGoTranscriptOrthography(text);
     }
