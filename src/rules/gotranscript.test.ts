@@ -154,6 +154,22 @@ test('Colloquial & Formal tone register rules convert accurately without corrupt
     'آن‌ها می‌خواهند بروند آنجا و می‌گویند که اگر بشود بعداً می‌آیند.',
   );
 
+  // applyRulesToSegments must NOT perform speculative tone rewriting automatically
+  const ruleSegs: TranscriptSegment[] = [
+    { id: 'r1', startSec: 0, endSec: 5, speaker: 'گوینده‌ی ۱', text: userExample },
+  ];
+  const afterRules = applyRulesToSegments(ruleSegs, {
+    verbatimMode: 'clean',
+    toneMode: 'colloquial',
+    timestampCadence: 'speaker_change',
+    applyPersianNumbers: true,
+    applyPersianOrthography: true,
+    enforceMaxParagraphLength: true,
+    removeExclamationMarks: true,
+    insertSilenceMarkers: true,
+  });
+  assert.equal(afterRules[0].text, userExample);
+
   // Tone prompts & drag-drop filename classification
   assert.equal(buildWhisperPromptForTone('natural'), undefined);
   assert.match(buildWhisperPromptForTone('colloquial') ?? '', /می‌خوایم/);

@@ -831,9 +831,6 @@ export function applyRulesToSegments(
     if (options.verbatimMode === 'clean') {
       text = applyCleanVerbatimCleanup(text);
     }
-    if (options.toneMode && options.toneMode !== 'natural') {
-      text = applySpeechToneRegister(text, options.toneMode);
-    }
     if (options.applyPersianOrthography) {
       text = applyGoTranscriptOrthography(text);
     }

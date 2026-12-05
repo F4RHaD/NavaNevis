@@ -13,12 +13,14 @@ import {
   RotateCw,
   Sparkles,
   Trash2,
+  Undo2,
   Upload,
   Users,
   Wand2,
 } from 'lucide-react';
 import {
   applyRulesToSegments,
+  applySpeechToneRegister,
   buildWhisperPromptForTone,
   computeScrubbedTimestampSeconds,
   extractBasename,
@@ -234,6 +236,7 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
     null,
   );
   const [scrubbingSegId, setScrubbingSegId] = useState<string | null>(null);
+  const [undoStack, setUndoStack] = useState<TranscriptSegment[][]>([]);
 
   const mediaRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null);
   const docContainerRef = useRef<HTMLDivElement | null>(null);
@@ -705,10 +708,38 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
     }
   };
 
+  const pushUndoSnapshot = useCallback((snapshot: TranscriptSegment[]) => {
+    setUndoStack((prev) => [...prev.slice(-14), snapshot.map((s) => ({ ...s }))]);
+  }, []);
+
+  const handleUndoLastChange = () => {
+    if (undoStack.length === 0) return;
+    const previous = undoStack[undoStack.length - 1];
+    setUndoStack((prev) => prev.slice(0, -1));
+    setSegments(previous);
+    setStatusMessage('تغییر قبلی لغو شد و متن به حالت قبل بازگشت.');
+  };
+
   const handleApplyRules = () => {
+    pushUndoSnapshot(segments);
     setSegments((prev) => applyRulesToSegments(prev, options));
     setStatusMessage(
-      'قواعد شیوه‌نامه GoTranscript (اعداد، درصد، نیم‌فاصله، زمان‌نما و پاراگراف ۵۰۰ کاراکتری) اعمال شد.',
+      'قواعد قطعی شیوه‌نامه GoTranscript (اعداد، درصد، نیم‌فاصله، زمان‌نما و پاراگراف ۵۰۰ کاراکتری) اعمال شد.',
+    );
+  };
+
+  const handleApplyExperimentalTone = (mode: 'colloquial' | 'formal') => {
+    pushUndoSnapshot(segments);
+    setSegments((prev) =>
+      prev.map((seg) => ({
+        ...seg,
+        text: applySpeechToneRegister(seg.text, mode),
+      })),
+    );
+    setStatusMessage(
+      mode === 'colloquial'
+        ? 'تبدیل آزمایشی متن به محاوره انجام شد. در صورت نیاز با دکمه‌ی «بازگشت (Undo)» به حالت قبل برگردانید.'
+        : 'تبدیل آزمایشی متن به کتابی انجام شد. در صورت نیاز با دکمه‌ی «بازگشت (Undo)» به حالت قبل برگردانید.',
     );
   };
 
@@ -950,7 +981,7 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
               htmlFor="tone-mode-select"
               className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5"
             >
-              لحن نوشتار (محاوره‌ای / کتابی)
+              لحن پیشنهادی به مدل Whisper
             </label>
             <select
               id="tone-mode-select"
@@ -960,12 +991,12 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
               }
               className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-3 py-2 text-sm text-zinc-900 dark:text-zinc-100"
             >
-              <option value="natural">پیش‌فرض مدل (بدون تغییر لحن)</option>
-              <option value="colloquial">محاوره‌ای تهرانی (اون، برن، می‌خوام...)</option>
-              <option value="formal">رسمی / کتابی (آن، بروند، می‌خواهم...)</option>
+              <option value="natural">پیش‌فرض مدل (بدون راهنما)</option>
+              <option value="colloquial">پیشنهاد محاوره‌ای به Whisper حین تبدیل</option>
+              <option value="formal">پیشنهاد رسمی / کتابی به Whisper حین تبدیل</option>
             </select>
             <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1">
-              هدایت مدل هنگام تبدیل + تبدیل آفلاین واژه‌ها هنگام زدن «اعمال قواعد شیوه‌نامه».
+              فقط هنگام تبدیل صوت به مدل پیشنهاد می‌دهد؛ بدون تغییر خودکار متن.
             </p>
           </div>
 
@@ -992,38 +1023,70 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
             </select>
           </div>
 
-          <div className="md:col-span-2 lg:col-span-3 flex flex-wrap items-center gap-x-6 gap-y-2 pt-1">
-            <label className="inline-flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={options.applyPersianNumbers}
-                onChange={(e) => setOptions((o) => ({ ...o, applyPersianNumbers: e.target.checked }))}
-                className="rounded border-zinc-300 text-blue-600"
-              />
-              <span>اعداد زیر ۱۰ حروفی و درصد</span>
-            </label>
-            <label className="inline-flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={options.applyPersianOrthography}
-                onChange={(e) =>
-                  setOptions((o) => ({ ...o, applyPersianOrthography: e.target.checked }))
-                }
-                className="rounded border-zinc-300 text-blue-600"
-              />
-              <span>نیم‌فاصله و املای «هی»</span>
-            </label>
-            <label className="inline-flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={options.enforceMaxParagraphLength}
-                onChange={(e) =>
-                  setOptions((o) => ({ ...o, enforceMaxParagraphLength: e.target.checked }))
-                }
-                className="rounded border-zinc-300 text-blue-600"
-              />
-              <span>شکستن پاراگراف ۵۰۰ نویسه‌ای</span>
-            </label>
+          <div className="md:col-span-2 lg:col-span-3 flex flex-wrap items-center justify-between gap-4 pt-1">
+            <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+              <label className="inline-flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={options.applyPersianNumbers}
+                  onChange={(e) => setOptions((o) => ({ ...o, applyPersianNumbers: e.target.checked }))}
+                  className="rounded border-zinc-300 text-blue-600"
+                />
+                <span>اعداد زیر ۱۰ حروفی و درصد</span>
+              </label>
+              <label className="inline-flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={options.applyPersianOrthography}
+                  onChange={(e) =>
+                    setOptions((o) => ({ ...o, applyPersianOrthography: e.target.checked }))
+                  }
+                  className="rounded border-zinc-300 text-blue-600"
+                />
+                <span>نیم‌فاصله و املای «هی»</span>
+              </label>
+              <label className="inline-flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={options.enforceMaxParagraphLength}
+                  onChange={(e) =>
+                    setOptions((o) => ({ ...o, enforceMaxParagraphLength: e.target.checked }))
+                  }
+                  className="rounded border-zinc-300 text-blue-600"
+                />
+                <span>شکستن پاراگراف ۵۰۰ نویسه‌ای</span>
+              </label>
+            </div>
+
+            {/* Separate Experimental Register Converter + Undo */}
+            <div className="flex flex-wrap items-center gap-2 border-t lg:border-t-0 pt-2 lg:pt-0 border-zinc-200 dark:border-zinc-800">
+              <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                تبدیل آزمایشی لحن (مجزا از شیوه‌نامه):
+              </span>
+              <button
+                type="button"
+                onClick={() => handleApplyExperimentalTone('colloquial')}
+                className="px-2.5 py-1 rounded-md border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-700 text-xs text-zinc-700 dark:text-zinc-200 transition-colors whitespace-nowrap"
+              >
+                به محاوره (تست)
+              </button>
+              <button
+                type="button"
+                onClick={() => handleApplyExperimentalTone('formal')}
+                className="px-2.5 py-1 rounded-md border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-700 text-xs text-zinc-700 dark:text-zinc-200 transition-colors whitespace-nowrap"
+              >
+                به کتابی (تست)
+              </button>
+              <button
+                type="button"
+                disabled={undoStack.length === 0}
+                onClick={handleUndoLastChange}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 hover:bg-amber-100 dark:hover:bg-amber-950/50 disabled:opacity-40 disabled:pointer-events-none text-xs font-medium text-amber-900 dark:text-amber-200 transition-colors whitespace-nowrap"
+              >
+                <Undo2 className="w-3.5 h-3.5" />
+                <span>بازگشت (Undo){undoStack.length > 0 ? ` (${undoStack.length})` : ''}</span>
+              </button>
+            </div>
           </div>
         </div>
 
