@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -6,23 +6,34 @@ import {
   FileAudio,
   FileText,
   Music,
-  Play,
   Pause,
+  Play,
   Plus,
+  RotateCcw,
+  RotateCw,
   Sparkles,
   Trash2,
   Users,
+  Wand2,
 } from 'lucide-react';
 import {
   applyRulesToSegments,
   computeScrubbedTimestampSeconds,
+  findSegmentForTime,
   formatTimestamp,
   renderTranscriptAsPlainText,
   renderTranscriptAsSrt,
   validateDocumentCompliance,
 } from '../rules/gotranscript';
 import { exportTranscriptToDocxBlob } from '../services/docxExport';
-import { isTauriDesktop, transcribeMediaFile } from '../services/desktopBridge';
+import {
+  isTauriDesktop,
+  listenTranscriptionProgress,
+  pickMediaFile,
+  resolveMediaPlaybackSrc,
+  saveExportFile,
+  transcribeMediaFile,
+} from '../services/desktopBridge';
 import type {
   ComputeBackend,
   ModelSpec,
@@ -38,6 +49,8 @@ interface Props {
   options: TranscriptionOptions;
   setOptions: React.Dispatch<React.SetStateAction<TranscriptionOptions>>;
   selectedModel: ModelSpec;
+  isSelectedModelInstalled: boolean;
+  onGoToModels: () => void;
   backend: ComputeBackend;
 }
 
@@ -53,36 +66,180 @@ const QUICK_TAGS = [
   { label: 'قطع صدا', build: () => '[قطع صدا]' },
 ];
 
+interface DocumentLineProps {
+  seg: TranscriptSegment;
+  isActive: boolean;
+  isSynced: boolean;
+  isScrubbing: boolean;
+  onSelectAndSyncLine: (seg: TranscriptSegment) => void;
+  onTextChange: (segId: string, nextText: string) => void;
+  onTimestampPointerDown: (e: React.PointerEvent<HTMLButtonElement>, seg: TranscriptSegment) => void;
+  onTimestampClick: (e: React.MouseEvent<HTMLButtonElement>, seg: TranscriptSegment) => void;
+  onTimestampKeyDown: (e: React.KeyboardEvent<HTMLButtonElement>, seg: TranscriptSegment) => void;
+  registerRowRef: (segId: string, el: HTMLDivElement | null) => void;
+  registerTextareaRef: (segId: string, el: HTMLTextAreaElement | null) => void;
+}
+
+const DocumentLineRow = React.memo<DocumentLineProps>(
+  ({
+    seg,
+    isActive,
+    isSynced,
+    isScrubbing,
+    onSelectAndSyncLine,
+    onTextChange,
+    onTimestampPointerDown,
+    onTimestampClick,
+    onTimestampKeyDown,
+    registerRowRef,
+    registerTextareaRef,
+  }) => {
+    const localTaRef = useRef<HTMLTextAreaElement | null>(null);
+
+    useEffect(() => {
+      const el = localTaRef.current;
+      if (!el) return;
+      el.style.height = 'auto';
+      el.style.height = `${Math.max(28, el.scrollHeight)}px`;
+    }, [seg.text]);
+
+    const isOver500 = !seg.isLyrics && seg.text.length > 500;
+
+    return (
+      <div
+        ref={(el) => registerRowRef(seg.id, el)}
+        data-seg-id={seg.id}
+        data-synced={isSynced ? 'true' : 'false'}
+        onClick={() => onSelectAndSyncLine(seg)}
+        className={`group px-4 py-2.5 border-r-2 transition-colors cursor-text ${
+          isSynced
+            ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-950/30'
+            : isActive
+              ? 'border-zinc-400 dark:border-zinc-500 bg-zinc-50 dark:bg-zinc-800/40'
+              : 'border-transparent hover:bg-zinc-50/70 dark:hover:bg-zinc-800/25'
+        }`}
+      >
+        <div className="flex items-start gap-2.5">
+          {/* Timecode + Speaker Inline Lead */}
+          <div className="flex items-center gap-2 shrink-0 pt-1 select-none">
+            <button
+              type="button"
+              onPointerDown={(e) => onTimestampPointerDown(e, seg)}
+              onClick={(e) => onTimestampClick(e, seg)}
+              onKeyDown={(e) => onTimestampKeyDown(e, seg)}
+              title="کلیک: پرش و پخش از این زمان | درگ به چپ و راست: تنظیم دقیق زمان"
+              aria-label={`زمان بند ${seg.speaker}: ${formatTimestamp(seg.startSec)}`}
+              className={`font-mono text-xs tabular-nums cursor-ew-resize select-none transition-colors ${
+                isScrubbing
+                  ? 'text-blue-700 dark:text-blue-300 underline'
+                  : 'text-blue-600 dark:text-blue-400 hover:underline'
+              }`}
+              dir="ltr"
+            >
+              [{formatTimestamp(seg.startSec)}]
+            </button>
+
+            <span
+              className={`text-xs font-bold whitespace-nowrap ${
+                seg.uncertainSpeaker
+                  ? 'text-amber-700 dark:text-amber-400'
+                  : 'text-zinc-900 dark:text-zinc-100'
+              }`}
+            >
+              {seg.uncertainSpeaker ? '؟' : ''}
+              {seg.speaker}:
+            </span>
+          </div>
+
+          {/* Seamless Continuous Document Input */}
+          <div className="flex-1 min-w-0">
+            <textarea
+              ref={(el) => {
+                localTaRef.current = el;
+                registerTextareaRef(seg.id, el);
+              }}
+              rows={1}
+              value={seg.text}
+              onFocus={() => onSelectAndSyncLine(seg)}
+              onChange={(e) => onTextChange(seg.id, e.target.value)}
+              aria-label={`متن ${seg.speaker}`}
+              className="w-full resize-none overflow-hidden bg-transparent border-0 p-0 text-sm leading-7 text-zinc-900 dark:text-zinc-100 focus:outline-none"
+            />
+            {(isOver500 || (seg.pauseAfterSec && seg.pauseAfterSec > 10)) && (
+              <div className="flex items-center gap-3 mt-1">
+                {isOver500 && (
+                  <span className="font-mono text-[11px] text-red-600 dark:text-red-400 tabular-nums">
+                    {seg.text.length}/500 (نیازمند شکستن پاراگراف)
+                  </span>
+                )}
+                {seg.pauseAfterSec && seg.pauseAfterSec > 10 && (
+                  <span className="font-mono text-xs font-bold text-zinc-600 dark:text-zinc-400" dir="ltr">
+                    [pause {formatTimestamp(seg.endSec)}]
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  },
+);
+DocumentLineRow.displayName = 'DocumentLineRow';
+
 export const TranscriptionWorkbench: React.FC<Props> = ({
   segments,
   setSegments,
   options,
   setOptions,
   selectedModel,
+  isSelectedModelInstalled,
+  onGoToModels,
   backend,
 }) => {
   const [mediaUrl, setMediaUrl] = useState<string | null>(null);
+  const [mediaIsObjectUrl, setMediaIsObjectUrl] = useState(false);
+  const [mediaPath, setMediaPath] = useState<string | null>(null);
   const [mediaName, setMediaName] = useState<string>('');
   const [isVideo, setIsVideo] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [playbackRate, setPlaybackRate] = useState(1);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
+  const [autoFollowAudio, setAutoFollowAudio] = useState(true);
+
   const [activeSegId, setActiveSegId] = useState<string | null>(segments[0]?.id ?? null);
+  const [syncedSegId, setSyncedSegId] = useState<string | null>(segments[0]?.id ?? null);
   const [renameFrom, setRenameFrom] = useState('');
   const [renameTo, setRenameTo] = useState('');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [isTranscribing, setIsTranscribing] = useState(false);
+  const [progressInfo, setProgressInfo] = useState<{ percent: number; message: string } | null>(
+    null,
+  );
   const [scrubbingSegId, setScrubbingSegId] = useState<string | null>(null);
 
   const mediaRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null);
+  const docContainerRef = useRef<HTMLDivElement | null>(null);
+  const rowRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const textareasRef = useRef<Record<string, HTMLTextAreaElement | null>>({});
   const suppressTimestampClickRef = useRef<string | null>(null);
+  const isTypingRef = useRef(false);
 
   const complianceIssues = useMemo(() => validateDocumentCompliance(segments), [segments]);
   const uniqueSpeakers = useMemo(
     () => Array.from(new Set(segments.map((s) => s.speaker.trim()).filter(Boolean))),
     [segments],
   );
+  const activeSegment = useMemo(
+    () => segments.find((s) => s.id === activeSegId) ?? segments[0] ?? null,
+    [segments, activeSegId],
+  );
+  const maxSegmentEndSec = useMemo(
+    () => segments.reduce((max, s) => Math.max(max, s.endSec), 0),
+    [segments],
+  );
+  const timelineDuration = duration > 0 ? duration : Math.max(30, maxSegmentEndSec);
 
   useEffect(() => {
     if (!renameFrom && uniqueSpeakers.length > 0) {
@@ -92,28 +249,54 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
 
   useEffect(() => {
     return () => {
-      if (mediaUrl) URL.revokeObjectURL(mediaUrl);
+      if (mediaUrl && mediaIsObjectUrl) {
+        URL.revokeObjectURL(mediaUrl);
+      }
     };
-  }, [mediaUrl]);
+  }, [mediaUrl, mediaIsObjectUrl]);
 
-  const insertTagIntoActiveSegment = (tagText: string) => {
-    const targetId = activeSegId || segments[0]?.id;
-    if (!targetId) return;
-    const el = textareasRef.current[targetId];
+  useEffect(() => {
+    if (mediaRef.current) {
+      mediaRef.current.playbackRate = playbackRate;
+    }
+  }, [playbackRate, mediaUrl]);
 
-    setSegments((prev) =>
-      prev.map((seg) => {
-        if (seg.id !== targetId) return seg;
-        if (el && typeof el.selectionStart === 'number') {
-          const start = el.selectionStart;
-          const end = el.selectionEnd;
-          const next = `${seg.text.slice(0, start)} ${tagText} ${seg.text.slice(end)}`.replace(/\s{2,}/g, ' ').trim();
-          return { ...seg, text: next };
-        }
-        return { ...seg, text: `${seg.text} ${tagText}`.trim() };
-      }),
-    );
-  };
+  // Listen to Rust transcription progress events
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    listenTranscriptionProgress((payload) => {
+      setProgressInfo({ percent: payload.percent, message: payload.message });
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, []);
+
+  const insertTagIntoActiveSegment = useCallback(
+    (tagText: string) => {
+      const targetId = activeSegId || segments[0]?.id;
+      if (!targetId) return;
+      const el = textareasRef.current[targetId];
+
+      setSegments((prev) =>
+        prev.map((seg) => {
+          if (seg.id !== targetId) return seg;
+          if (el && typeof el.selectionStart === 'number') {
+            const start = el.selectionStart;
+            const end = el.selectionEnd;
+            const next = `${seg.text.slice(0, start)} ${tagText} ${seg.text.slice(end)}`
+              .replace(/\s{2,}/g, ' ')
+              .trim();
+            return { ...seg, text: next };
+          }
+          return { ...seg, text: `${seg.text} ${tagText}`.trim() };
+        }),
+      );
+    },
+    [activeSegId, segments, setSegments],
+  );
 
   // Global GoTranscript shortcuts: Ctrl+K -> [inaudible 00:00:00], Ctrl+L -> [unintelligible 00:00:00]
   useEffect(() => {
@@ -130,122 +313,277 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  });
+  }, [currentTime, insertTagIntoActiveSegment]);
 
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  // Sync Audio Position -> Active Text Line & Auto-Scroll
+  const syncAudioTimeToEditor = useCallback(
+    (timeSec: number, shouldScroll: boolean) => {
+      const matched = findSegmentForTime(segments, timeSec);
+      if (!matched) return;
+      setSyncedSegId(matched.id);
+      if (shouldScroll && autoFollowAudio && !isTypingRef.current) {
+        const rowEl = rowRefs.current[matched.id];
+        if (rowEl && typeof rowEl.scrollIntoView === 'function') {
+          rowEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        }
+      }
+    },
+    [segments, autoFollowAudio],
+  );
+
+  // Explicit timeline seek + optional autoplay
+  const seekMedia = useCallback(
+    (seconds: number, autoplay: boolean, forceScroll = false) => {
+      const safe = Math.max(0, timelineDuration > 0 ? Math.min(timelineDuration, seconds) : seconds);
+      setCurrentTime(safe);
+      if (mediaRef.current) {
+        mediaRef.current.currentTime = safe;
+        if (autoplay) {
+          void mediaRef.current.play().then(() => setIsPlaying(true)).catch(() => {});
+        }
+      }
+      syncAudioTimeToEditor(safe, forceScroll);
+    },
+    [timelineDuration, syncAudioTimeToEditor],
+  );
+
+  // Selecting or focusing a text line moves the audio slider cleanly to that line's start time
+  const handleSelectAndSyncLine = useCallback(
+    (seg: TranscriptSegment) => {
+      setActiveSegId(seg.id);
+      setSyncedSegId(seg.id);
+      setCurrentTime(seg.startSec);
+      if (mediaRef.current) {
+        mediaRef.current.currentTime = seg.startSec;
+      }
+    },
+    [],
+  );
+
+  const handleTextChange = useCallback(
+    (segId: string, nextText: string) => {
+      setSegments((prev) =>
+        prev.map((item) => (item.id === segId ? { ...item, text: nextText } : item)),
+      );
+    },
+    [setSegments],
+  );
+
+  const loadDesktopMedia = (path: string, name: string) => {
+    if (mediaUrl && mediaIsObjectUrl) URL.revokeObjectURL(mediaUrl);
+    setMediaPath(path);
+    setMediaName(name);
+    setMediaUrl(resolveMediaPlaybackSrc(path));
+    setMediaIsObjectUrl(false);
+    setIsVideo(/\.(mp4|mkv|webm|mov|avi)$/i.test(name));
+    setCurrentTime(0);
+    setDuration(0);
+    setIsPlaying(false);
+    setProgressInfo(null);
+    setStatusMessage(
+      `فایل «${name}» بارگذاری شد. برای استخراج متن روی دکمه‌ی «شروع تبدیل گفتار به متن» کلیک کنید.`,
+    );
+  };
+
+  const handleDesktopPickMedia = async () => {
+    try {
+      const picked = await pickMediaFile();
+      if (!picked) return;
+      loadDesktopMedia(picked.path, picked.name);
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'خطا در انتخاب فایل');
+    }
+  };
+
+  const handleBrowserFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    if (mediaUrl) URL.revokeObjectURL(mediaUrl);
+    if (mediaUrl && mediaIsObjectUrl) URL.revokeObjectURL(mediaUrl);
 
     const url = URL.createObjectURL(file);
     setMediaUrl(url);
+    setMediaIsObjectUrl(true);
+    setMediaPath(null);
     setMediaName(file.name);
     setIsVideo(file.type.startsWith('video/') || /\.(mp4|mkv|webm|mov|avi)$/i.test(file.name));
     setCurrentTime(0);
+    setDuration(0);
     setIsPlaying(false);
-    setStatusMessage(`فایل «${file.name}» برای پخش و بازبینی آماده شد.`);
-
-    // If running inside Tauri desktop, file.path or dialog path can trigger Whisper
-    const desktopPath = (file as File & { path?: string }).path;
-    if (isTauriDesktop() && desktopPath) {
-      try {
-        setIsTranscribing(true);
-        const rawSegments = await transcribeMediaFile({
-          filePath: desktopPath,
-          modelId: selectedModel.filename,
-          backend,
-          language: 'fa',
-        });
-        const formatted = applyRulesToSegments(rawSegments, options);
-        setSegments(formatted);
-        setStatusMessage(`تبدیل گفتار با مدل ${selectedModel.name} انجام شد (${formatted.length} بند).`);
-      } catch (err) {
-        setStatusMessage(err instanceof Error ? err.message : 'خطا در تبدیل فایل');
-      } finally {
-        setIsTranscribing(false);
-      }
-    }
-  };
-
-  const seekTo = (seconds: number) => {
-    setCurrentTime(seconds);
-    if (mediaRef.current) {
-      mediaRef.current.currentTime = seconds;
-      void mediaRef.current.play().then(() => setIsPlaying(true)).catch(() => {});
-    }
-  };
-
-  const updateSegmentStartSec = (segId: string, nextStart: number) => {
-    setSegments((prev) =>
-      prev.map((item) => {
-        if (item.id !== segId) return item;
-        const segDuration = Math.max(0.5, item.endSec - item.startSec);
-        return {
-          ...item,
-          startSec: nextStart,
-          endSec: Number((nextStart + segDuration).toFixed(2)),
-        };
-      }),
+    setProgressInfo(null);
+    setStatusMessage(
+      `فایل «${file.name}» برای پخش و همگام‌سازی آماده شد.`,
     );
-    if (mediaRef.current) {
-      mediaRef.current.currentTime = nextStart;
-      setCurrentTime(nextStart);
+  };
+
+  const handleStartTranscription = async () => {
+    if (!mediaName && !mediaPath) {
+      if (isTauriDesktop()) {
+        await handleDesktopPickMedia();
+      } else {
+        setStatusMessage('ابتدا یک فایل صوتی یا تصویری انتخاب کنید.');
+      }
+      return;
+    }
+
+    if (!isTauriDesktop()) {
+      setStatusMessage(
+        'تبدیل آفلاین گفتار به متن با مدل Whisper در نسخه نصبی دسکتاپ (Windows 11) انجام می‌شود. در محیط مرورگر می‌توانید پخش فایل، همگام‌سازی متن و خروجی استاندارد را آزمایش کنید.',
+      );
+      return;
+    }
+
+    if (!isSelectedModelInstalled) {
+      setStatusMessage(
+        `مدل «${selectedModel.name}» هنوز نصب نشده است. لطفاً از بخش «مدیریت و دانلود مدل‌ها» آن را دانلود یا از کامپیوتر اضافه کنید.`,
+      );
+      return;
+    }
+
+    if (!mediaPath) {
+      setStatusMessage('لطفاً فایل را مجدداً از طریق دکمه‌ی «انتخاب فایل صوتی یا تصویری» انتخاب کنید.');
+      return;
+    }
+
+    try {
+      setIsTranscribing(true);
+      setProgressInfo({ percent: 5, message: 'در حال آماده‌سازی فایل صوتی...' });
+      setStatusMessage(null);
+
+      const rawSegments = await transcribeMediaFile({
+        filePath: mediaPath,
+        modelId: selectedModel.filename,
+        backend,
+        language: 'fa',
+      });
+
+      const formatted = applyRulesToSegments(rawSegments, options);
+      setSegments(formatted);
+      setActiveSegId(formatted[0]?.id ?? null);
+      setSyncedSegId(formatted[0]?.id ?? null);
+      setStatusMessage(
+        `تبدیل گفتار با مدل ${selectedModel.name} با موفقیت انجام شد (${formatted.length} بند).`,
+      );
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'خطا در تبدیل گفتار به متن');
+    } finally {
+      setIsTranscribing(false);
+      setProgressInfo(null);
     }
   };
 
-  const handleTimestampPointerDown = (
-    e: React.PointerEvent<HTMLButtonElement>,
-    seg: TranscriptSegment,
-  ) => {
-    if (e.button !== 0) return;
-    e.stopPropagation();
-
-    const startX = e.clientX;
-    const initialSec = seg.startSec;
-    let didDrag = false;
-    const prevBodyCursor = document.body.style.cursor;
-    const prevUserSelect = document.body.style.userSelect;
-
-    const onPointerMove = (moveEvent: PointerEvent) => {
-      const dx = moveEvent.clientX - startX;
-      if (!didDrag && Math.abs(dx) < 4) return;
-      if (!didDrag) {
-        didDrag = true;
-        setScrubbingSegId(seg.id);
-        setActiveSegId(seg.id);
-        document.body.style.cursor = 'ew-resize';
-        document.body.style.userSelect = 'none';
+  const updateSegmentStartSec = useCallback(
+    (segId: string, nextStart: number) => {
+      setSegments((prev) =>
+        prev.map((item) => {
+          if (item.id !== segId) return item;
+          const segDuration = Math.max(0.5, item.endSec - item.startSec);
+          return {
+            ...item,
+            startSec: nextStart,
+            endSec: Number((nextStart + segDuration).toFixed(2)),
+          };
+        }),
+      );
+      setCurrentTime(nextStart);
+      if (mediaRef.current) {
+        mediaRef.current.currentTime = nextStart;
       }
-      const nextStart = computeScrubbedTimestampSeconds(initialSec, dx, {
-        shiftKey: moveEvent.shiftKey,
-        maxDuration: duration > 0 ? duration : undefined,
-      });
-      updateSegmentStartSec(seg.id, nextStart);
-    };
+    },
+    [setSegments],
+  );
 
-    const cleanup = () => {
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', onPointerUp);
-      window.removeEventListener('pointercancel', onPointerUp);
-      document.body.style.cursor = prevBodyCursor;
-      document.body.style.userSelect = prevUserSelect;
-      setScrubbingSegId(null);
-      if (didDrag) {
-        suppressTimestampClickRef.current = seg.id;
-        window.setTimeout(() => {
-          if (suppressTimestampClickRef.current === seg.id) {
-            suppressTimestampClickRef.current = null;
-          }
-        }, 0);
+  const handleTimestampPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLButtonElement>, seg: TranscriptSegment) => {
+      if (e.button !== 0) return;
+      e.stopPropagation();
+
+      const startX = e.clientX;
+      const initialSec = seg.startSec;
+      let didDrag = false;
+      const prevBodyCursor = document.body.style.cursor;
+      const prevUserSelect = document.body.style.userSelect;
+
+      const onPointerMove = (moveEvent: PointerEvent) => {
+        const dx = moveEvent.clientX - startX;
+        if (!didDrag && Math.abs(dx) < 4) return;
+        if (!didDrag) {
+          didDrag = true;
+          setScrubbingSegId(seg.id);
+          setActiveSegId(seg.id);
+          setSyncedSegId(seg.id);
+          document.body.style.cursor = 'ew-resize';
+          document.body.style.userSelect = 'none';
+        }
+        const nextStart = computeScrubbedTimestampSeconds(initialSec, dx, {
+          shiftKey: moveEvent.shiftKey,
+          maxDuration: duration > 0 ? duration : undefined,
+        });
+        updateSegmentStartSec(seg.id, nextStart);
+      };
+
+      const cleanup = () => {
+        window.removeEventListener('pointermove', onPointerMove);
+        window.removeEventListener('pointerup', onPointerUp);
+        window.removeEventListener('pointercancel', onPointerUp);
+        document.body.style.cursor = prevBodyCursor;
+        document.body.style.userSelect = prevUserSelect;
+        setScrubbingSegId(null);
+        if (didDrag) {
+          suppressTimestampClickRef.current = seg.id;
+          window.setTimeout(() => {
+            if (suppressTimestampClickRef.current === seg.id) {
+              suppressTimestampClickRef.current = null;
+            }
+          }, 0);
+        }
+      };
+
+      const onPointerUp = () => cleanup();
+
+      window.addEventListener('pointermove', onPointerMove);
+      window.addEventListener('pointerup', onPointerUp);
+      window.addEventListener('pointercancel', onPointerUp);
+    },
+    [duration, updateSegmentStartSec],
+  );
+
+  const handleTimestampClick = useCallback(
+    (e: React.MouseEvent<HTMLButtonElement>, seg: TranscriptSegment) => {
+      e.stopPropagation();
+      if (suppressTimestampClickRef.current === seg.id) {
+        suppressTimestampClickRef.current = null;
+        return;
       }
-    };
+      setActiveSegId(seg.id);
+      seekMedia(seg.startSec, true, false);
+    },
+    [seekMedia],
+  );
 
-    const onPointerUp = () => cleanup();
+  const handleTimestampKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLButtonElement>, seg: TranscriptSegment) => {
+      if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+        e.preventDefault();
+        const step = e.shiftKey ? 5 : 1;
+        const delta = e.key === 'ArrowRight' ? step : -step;
+        const nextStart = Math.max(
+          0,
+          duration > 0 ? Math.min(duration, seg.startSec + delta) : seg.startSec + delta,
+        );
+        updateSegmentStartSec(seg.id, nextStart);
+      }
+    },
+    [duration, updateSegmentStartSec],
+  );
 
-    window.addEventListener('pointermove', onPointerMove);
-    window.addEventListener('pointerup', onPointerUp);
-    window.addEventListener('pointercancel', onPointerUp);
-  };
+  const registerRowRef = useCallback((segId: string, el: HTMLDivElement | null) => {
+    rowRefs.current[segId] = el;
+  }, []);
+
+  const registerTextareaRef = useCallback((segId: string, el: HTMLTextAreaElement | null) => {
+    textareasRef.current[segId] = el;
+  }, []);
 
   const togglePlay = () => {
     const el = mediaRef.current;
@@ -260,7 +598,9 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
 
   const handleApplyRules = () => {
     setSegments((prev) => applyRulesToSegments(prev, options));
-    setStatusMessage('قواعد شیوه‌نامه GoTranscript (اعداد، درصد، نیم‌فاصله، زمان‌نما و پاراگراف ۵۰۰ کاراکتری) اعمال شد.');
+    setStatusMessage(
+      'قواعد شیوه‌نامه GoTranscript (اعداد، درصد، نیم‌فاصله، زمان‌نما و پاراگراف ۵۰۰ کاراکتری) اعمال شد.',
+    );
   };
 
   const handleGlobalSpeakerRename = (e: React.FormEvent) => {
@@ -276,51 +616,82 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
     setStatusMessage(`نام گوینده در تمام بندها به «${renameTo.trim()}» تغییر یافت.`);
   };
 
-  const triggerDownload = (blob: Blob, filename: string) => {
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-  };
-
   const handleExportDocx = async () => {
     const blob = await exportTranscriptToDocxBlob(segments);
+    const bytes = new Uint8Array(await blob.arrayBuffer());
     const base = mediaName ? mediaName.replace(/\.[^.]+$/, '') : 'navanevis-transcript';
-    triggerDownload(blob, `${base}.docx`);
-    setStatusMessage('فایل DOCX استاندارد GoTranscript آماده و ذخیره شد.');
+    const res = await saveExportFile({
+      defaultName: `${base}.docx`,
+      filterName: 'سند Word استاندارد (.docx)',
+      extensions: ['docx'],
+      bytes,
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    });
+    if (res.saved) {
+      setStatusMessage(
+        res.path ? `فایل DOCX در مسیر «${res.path}» ذخیره شد.` : 'فایل DOCX ذخیره شد.',
+      );
+    }
   };
 
-  const handleExportTxt = () => {
+  const handleExportTxt = async () => {
     const txt = renderTranscriptAsPlainText(segments);
-    const blob = new Blob([txt], { type: 'text/plain;charset=utf-8' });
+    const bytes = new TextEncoder().encode(txt);
     const base = mediaName ? mediaName.replace(/\.[^.]+$/, '') : 'navanevis-transcript';
-    triggerDownload(blob, `${base}.txt`);
+    const res = await saveExportFile({
+      defaultName: `${base}.txt`,
+      filterName: 'فایل متنی (.txt)',
+      extensions: ['txt'],
+      bytes,
+      mimeType: 'text/plain;charset=utf-8',
+    });
+    if (res.saved) {
+      setStatusMessage(
+        res.path ? `فایل TXT در مسیر «${res.path}» ذخیره شد.` : 'فایل TXT ذخیره شد.',
+      );
+    }
   };
 
-  const handleExportSrt = () => {
+  const handleExportSrt = async () => {
     const srt = renderTranscriptAsSrt(segments);
-    const blob = new Blob([srt], { type: 'text/plain;charset=utf-8' });
+    const bytes = new TextEncoder().encode(srt);
     const base = mediaName ? mediaName.replace(/\.[^.]+$/, '') : 'navanevis-transcript';
-    triggerDownload(blob, `${base}.srt`);
+    const res = await saveExportFile({
+      defaultName: `${base}.srt`,
+      filterName: 'فایل زیرنویس (.srt)',
+      extensions: ['srt'],
+      bytes,
+      mimeType: 'text/plain;charset=utf-8',
+    });
+    if (res.saved) {
+      setStatusMessage(
+        res.path ? `فایل SRT در مسیر «${res.path}» ذخیره شد.` : 'فایل SRT ذخیره شد.',
+      );
+    }
   };
 
-  const addEmptySegment = () => {
-    const last = segments[segments.length - 1];
-    const start = last ? last.endSec : currentTime;
+  const addEmptySegment = (afterSegId?: string) => {
+    const idx = afterSegId ? segments.findIndex((s) => s.id === afterSegId) : segments.length - 1;
+    const refSeg = idx >= 0 ? segments[idx] : segments[segments.length - 1];
+    const start = refSeg ? refSeg.endSec : currentTime;
     const newSeg: TranscriptSegment = {
       id: `seg-${Date.now()}`,
       startSec: start,
       endSec: start + 5,
-      speaker: last?.speaker || 'گوینده‌ی ۱',
+      speaker: refSeg?.speaker || 'گوینده‌ی ۱',
       text: '',
       hasTimestamp: options.timestampCadence !== 'none',
     };
-    setSegments((prev) => [...prev, newSeg]);
+    setSegments((prev) => {
+      if (afterSegId && idx >= 0) {
+        const next = [...prev];
+        next.splice(idx + 1, 0, newSeg);
+        return next;
+      }
+      return [...prev, newSeg];
+    });
     setActiveSegId(newSeg.id);
+    setSyncedSegId(newSeg.id);
   };
 
   const totalChars = segments.reduce((acc, s) => acc + s.text.length, 0);
@@ -330,17 +701,38 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
       {/* Media Loader & Rules Control Surface */}
       <section className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-200 dark:border-zinc-800 pb-4">
-          <div className="flex flex-wrap items-center gap-3">
-            <label className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium cursor-pointer transition-colors whitespace-nowrap shrink-0">
-              <FileAudio className="w-4 h-4" />
-              <span>انتخاب فایل صوتی یا تصویری</span>
-              <input
-                type="file"
-                accept="audio/*,video/*,.mkv,.mp4,.mp3,.wav,.m4a,.ogg,.webm"
-                onChange={handleFileChange}
-                className="sr-only"
-              />
-            </label>
+          <div className="flex flex-wrap items-center gap-2.5">
+            {isTauriDesktop() ? (
+              <button
+                type="button"
+                onClick={handleDesktopPickMedia}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-700 text-zinc-900 dark:text-zinc-100 text-sm font-medium cursor-pointer transition-colors whitespace-nowrap shrink-0"
+              >
+                <FileAudio className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                <span>انتخاب فایل صوتی یا تصویری</span>
+              </button>
+            ) : (
+              <label className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-700 text-zinc-900 dark:text-zinc-100 text-sm font-medium cursor-pointer transition-colors whitespace-nowrap shrink-0">
+                <FileAudio className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                <span>انتخاب فایل صوتی یا تصویری</span>
+                <input
+                  type="file"
+                  accept="audio/*,video/*,.mkv,.mp4,.mp3,.wav,.m4a,.ogg,.webm"
+                  onChange={handleBrowserFileChange}
+                  className="sr-only"
+                />
+              </label>
+            )}
+
+            <button
+              type="button"
+              disabled={isTranscribing}
+              onClick={handleStartTranscription}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-sm font-medium transition-colors whitespace-nowrap shrink-0"
+            >
+              <Wand2 className="w-4 h-4" />
+              <span>{isTranscribing ? 'در حال تبدیل گفتار...' : 'شروع تبدیل گفتار به متن'}</span>
+            </button>
 
             <button
               type="button"
@@ -461,69 +853,44 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* Media Player Bar */}
-        {mediaUrl && (
-          <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950/60 p-4 space-y-3">
-            {isVideo ? (
-              <video
-                ref={mediaRef as React.RefObject<HTMLVideoElement>}
-                src={mediaUrl}
-                controls
-                onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
-                onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
-                onPlay={() => setIsPlaying(true)}
-                onPause={() => setIsPlaying(false)}
-                className="w-full max-h-64 rounded-lg bg-black"
-              />
-            ) : (
-              <audio
-                ref={mediaRef as React.RefObject<HTMLAudioElement>}
-                src={mediaUrl}
-                onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
-                onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
-                onPlay={() => setIsPlaying(true)}
-                onPause={() => setIsPlaying(false)}
-                className="hidden"
-              />
-            )}
-
-            <div className="flex flex-wrap items-center gap-4">
-              <button
-                type="button"
-                onClick={togglePlay}
-                aria-label={isPlaying ? 'توقف پخش' : 'شروع پخش'}
-                className="inline-flex items-center justify-center w-10 h-10 rounded-lg bg-blue-600 hover:bg-blue-700 text-white shrink-0"
-              >
-                {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
-              </button>
-
-              <div className="flex-1 min-w-[200px]">
-                <input
-                  type="range"
-                  min={0}
-                  max={duration || 100}
-                  step={0.2}
-                  value={currentTime}
-                  onChange={(e) => seekTo(Number(e.target.value))}
-                  aria-label="نوار زمان پخش"
-                  className="w-full accent-blue-600"
-                />
-              </div>
-
-              <div className="font-mono text-xs text-zinc-600 dark:text-zinc-400 tabular-nums shrink-0" dir="ltr">
-                {formatTimestamp(currentTime)} / {formatTimestamp(duration)}
-              </div>
+        {/* Active Transcription Progress Bar */}
+        {isTranscribing && progressInfo && (
+          <div className="rounded-lg border border-blue-200 dark:border-blue-900 bg-blue-50/70 dark:bg-blue-950/30 p-3.5 space-y-2">
+            <div className="flex items-center justify-between text-xs text-blue-900 dark:text-blue-200">
+              <span>{progressInfo.message}</span>
+              <span className="font-mono tabular-nums">{progressInfo.percent}%</span>
             </div>
+            <div className="h-2 w-full rounded-full bg-blue-100 dark:bg-blue-900 overflow-hidden">
+              <div
+                className="h-full bg-blue-600 transition-all duration-200"
+                style={{ width: `${progressInfo.percent}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {!isSelectedModelInstalled && mediaName && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 dark:border-amber-900 bg-amber-50/80 dark:bg-amber-950/30 px-4 py-2.5 text-xs text-amber-900 dark:text-amber-200">
+            <span>
+              مدل «{selectedModel.name}» هنوز نصب نشده است و برای تبدیل گفتار به متن مورد نیاز است.
+            </span>
+            <button
+              type="button"
+              onClick={onGoToModels}
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-amber-600 hover:bg-amber-700 text-white font-medium"
+            >
+              رفتن به مدیریت مدل‌ها
+            </button>
           </div>
         )}
 
         {statusMessage && (
           <div className="flex items-center justify-between gap-3 rounded-lg bg-zinc-100 dark:bg-zinc-800 px-3.5 py-2 text-xs text-zinc-700 dark:text-zinc-300">
-            <span>{isTranscribing ? 'در حال تبدیل گفتار به متن...' : statusMessage}</span>
+            <span>{statusMessage}</span>
             <button
               type="button"
               onClick={() => setStatusMessage(null)}
-              className="text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"
+              className="text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 shrink-0"
             >
               بستن
             </button>
@@ -531,11 +898,126 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
         )}
       </section>
 
-      {/* Main Editor + Review Sidebar Split */}
+      {/* Sticky Audio/Video Sync Player Bar (works with loaded media OR timeline preview) */}
+      <section className="sticky top-2 z-20 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white/95 dark:bg-zinc-900/95 backdrop-blur px-4 py-3 shadow-sm space-y-3">
+        {mediaUrl && (
+          isVideo ? (
+            <video
+              ref={mediaRef as React.RefObject<HTMLVideoElement>}
+              src={mediaUrl}
+              controls
+              onTimeUpdate={(e) => {
+                const t = e.currentTarget.currentTime;
+                setCurrentTime(t);
+                syncAudioTimeToEditor(t, true);
+              }}
+              onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
+              onPlay={() => setIsPlaying(true)}
+              onPause={() => setIsPlaying(false)}
+              className="w-full max-h-56 rounded-lg bg-black"
+            />
+          ) : (
+            <audio
+              ref={mediaRef as React.RefObject<HTMLAudioElement>}
+              src={mediaUrl}
+              onTimeUpdate={(e) => {
+                const t = e.currentTarget.currentTime;
+                setCurrentTime(t);
+                syncAudioTimeToEditor(t, true);
+              }}
+              onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
+              onPlay={() => setIsPlaying(true)}
+              onPause={() => setIsPlaying(false)}
+              className="hidden"
+            />
+          )
+        )}
+
+        <div className="flex flex-wrap items-center gap-3">
+          {mediaUrl && (
+            <>
+              <button
+                type="button"
+                onClick={togglePlay}
+                aria-label={isPlaying ? 'توقف پخش' : 'شروع پخش'}
+                className="inline-flex items-center justify-center w-9 h-9 rounded-lg bg-blue-600 hover:bg-blue-700 text-white shrink-0"
+              >
+                {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => seekMedia(currentTime - 5, isPlaying, true)}
+                aria-label="عقب‌گرد ۵ ثانیه"
+                title="۵ ثانیه قبل"
+                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-xs text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 shrink-0"
+              >
+                <RotateCw className="w-3.5 h-3.5" />
+                <span>۵ث</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => seekMedia(currentTime + 5, isPlaying, true)}
+                aria-label="جلوگرد ۵ ثانیه"
+                title="۵ ثانیه بعد"
+                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-xs text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 shrink-0"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>۵ث</span>
+              </button>
+            </>
+          )}
+
+          <div className="flex-1 min-w-[200px] flex items-center gap-3">
+            <input
+              type="range"
+              min={0}
+              max={timelineDuration}
+              step={0.2}
+              value={Math.min(currentTime, timelineDuration)}
+              onChange={(e) => seekMedia(Number(e.target.value), false, true)}
+              aria-label="نوار زمان پخش و همگام‌سازی متن"
+              className="w-full accent-blue-600 cursor-pointer"
+            />
+          </div>
+
+          <div className="font-mono text-xs text-zinc-600 dark:text-zinc-400 tabular-nums shrink-0" dir="ltr">
+            {formatTimestamp(currentTime)} / {formatTimestamp(timelineDuration)}
+          </div>
+
+          {mediaUrl && (
+            <select
+              aria-label="سرعت پخش"
+              value={playbackRate}
+              onChange={(e) => setPlaybackRate(Number(e.target.value))}
+              className="rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-2 py-1 text-xs text-zinc-700 dark:text-zinc-200"
+            >
+              <option value={0.75}>0.75x</option>
+              <option value={1}>1.0x</option>
+              <option value={1.25}>1.25x</option>
+              <option value={1.5}>1.5x</option>
+              <option value={2}>2.0x</option>
+            </select>
+          )}
+
+          <label className="inline-flex items-center gap-1.5 text-xs text-zinc-600 dark:text-zinc-300 cursor-pointer shrink-0">
+            <input
+              type="checkbox"
+              checked={autoFollowAudio}
+              onChange={(e) => setAutoFollowAudio(e.target.checked)}
+              className="rounded border-zinc-300 text-blue-600"
+            />
+            <span>همگام‌سازی خودکار</span>
+          </label>
+        </div>
+      </section>
+
+      {/* Main Document Editor + Review Sidebar Split */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-        {/* Transcript Segments Editor */}
-        <section className="xl:col-span-8 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 dark:border-zinc-800 pb-3">
+        {/* Continuous Text-Editor Document Workbench */}
+        <section className="xl:col-span-8 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden">
+          <div className="px-5 py-4 flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 dark:border-zinc-800">
             <div>
               <h2 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
                 ویرایشگر بازبینی انسانی
@@ -546,7 +1028,7 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
             </div>
             <button
               type="button"
-              onClick={addEmptySegment}
+              onClick={() => addEmptySegment()}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 whitespace-nowrap"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -554,29 +1036,126 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
             </button>
           </div>
 
-          {/* Quick Tag Insertion Strip */}
-          <div className="flex flex-wrap items-center gap-1.5 pb-2 border-b border-zinc-100 dark:border-zinc-800">
-            {QUICK_TAGS.map((tag) => (
-              <button
-                key={tag.label}
-                type="button"
-                onClick={() => insertTagIntoActiveSegment(tag.build(currentTime))}
-                className="px-2.5 py-1 rounded-md border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800/70 hover:bg-blue-50 dark:hover:bg-blue-950/40 hover:border-blue-300 dark:hover:border-blue-800 text-xs text-zinc-700 dark:text-zinc-300 transition-colors whitespace-nowrap"
-              >
-                {tag.label}
-              </button>
-            ))}
+          {/* Quick Tags + Active Line Single-Bar Controls (keeps 1000+ lines clean & fast) */}
+          <div className="px-5 py-3 bg-zinc-50/70 dark:bg-zinc-950/50 border-b border-zinc-200 dark:border-zinc-800 space-y-2.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {QUICK_TAGS.map((tag) => (
+                <button
+                  key={tag.label}
+                  type="button"
+                  onClick={() => insertTagIntoActiveSegment(tag.build(currentTime))}
+                  className="px-2.5 py-1 rounded-md border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800/80 hover:bg-blue-50 dark:hover:bg-blue-950/40 hover:border-blue-300 dark:hover:border-blue-800 text-xs text-zinc-700 dark:text-zinc-300 transition-colors whitespace-nowrap"
+                >
+                  {tag.label}
+                </button>
+              ))}
+            </div>
+
+            {activeSegment && (
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-zinc-200/70 dark:border-zinc-800">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                    خط فعال:
+                  </span>
+                  <input
+                    type="text"
+                    value={activeSegment.speaker}
+                    onChange={(e) =>
+                      setSegments((prev) =>
+                        prev.map((item) =>
+                          item.id === activeSegment.id
+                            ? { ...item, speaker: e.target.value }
+                            : item,
+                        ),
+                      )
+                    }
+                    aria-label="نام گوینده خط فعال"
+                    className="w-32 rounded-md border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2 py-1 text-xs font-bold text-zinc-900 dark:text-zinc-100"
+                  />
+
+                  <label className="inline-flex items-center gap-1 text-xs text-zinc-600 dark:text-zinc-400 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(activeSegment.uncertainSpeaker)}
+                      onChange={(e) =>
+                        setSegments((prev) =>
+                          prev.map((item) =>
+                            item.id === activeSegment.id
+                              ? { ...item, uncertainSpeaker: e.target.checked }
+                              : item,
+                          ),
+                        )
+                      }
+                      className="rounded border-zinc-300"
+                    />
+                    <span>گوینده نامشخص (؟)</span>
+                  </label>
+
+                  <label className="inline-flex items-center gap-1 text-xs text-zinc-600 dark:text-zinc-400 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(activeSegment.isLyrics)}
+                      onChange={(e) =>
+                        setSegments((prev) =>
+                          prev.map((item) =>
+                            item.id === activeSegment.id
+                              ? { ...item, isLyrics: e.target.checked }
+                              : item,
+                          ),
+                        )
+                      }
+                      className="rounded border-zinc-300"
+                    />
+                    <Music className="w-3 h-3" />
+                    <span>ترانه</span>
+                  </label>
+                </div>
+
+                <div className="flex items-center gap-2.5">
+                  <span
+                    className={`font-mono text-xs tabular-nums ${
+                      !activeSegment.isLyrics && activeSegment.text.length > 500
+                        ? 'text-red-600 dark:text-red-400 font-semibold'
+                        : 'text-zinc-500 dark:text-zinc-400'
+                    }`}
+                  >
+                    {activeSegment.text.length}/500
+                  </span>
+
+                  <button
+                    type="button"
+                    onClick={() => addEmptySegment(activeSegment.id)}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-zinc-200 dark:border-zinc-700 text-xs text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>خط جدید</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSegments((prev) => prev.filter((item) => item.id !== activeSegment.id))
+                    }
+                    aria-label={`حذف بند ${activeSegment.speaker}`}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs text-zinc-500 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>حذف</span>
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
-          {/* Segment Rows */}
+          {/* Continuous Scrollable Document Sheet */}
           {segments.length === 0 ? (
-            <div className="py-12 text-center space-y-3">
+            <div className="py-14 text-center space-y-3 px-6">
               <p className="text-sm text-zinc-600 dark:text-zinc-400">
                 هنوز متنی در میز کار وجود ندارد. یک فایل انتخاب کنید یا بند جدید اضافه کنید.
               </p>
               <button
                 type="button"
-                onClick={addEmptySegment}
+                onClick={() => addEmptySegment()}
                 className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium"
               >
                 <Plus className="w-4 h-4" />
@@ -584,154 +1163,32 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
               </button>
             </div>
           ) : (
-            <div className="divide-y divide-zinc-200 dark:divide-zinc-800">
-              {segments.map((seg) => {
-                const isOver500 = !seg.isLyrics && seg.text.length > 500;
-                const isActive = activeSegId === seg.id;
-                return (
-                  <div
-                    key={seg.id}
-                    onClick={() => setActiveSegId(seg.id)}
-                    className={`py-4 px-3 -mx-3 rounded-lg transition-colors ${
-                      isActive ? 'bg-zinc-50 dark:bg-zinc-800/50' : ''
-                    }`}
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          onPointerDown={(e) => handleTimestampPointerDown(e, seg)}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (suppressTimestampClickRef.current === seg.id) {
-                              suppressTimestampClickRef.current = null;
-                              return;
-                            }
-                            seekTo(seg.startSec);
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
-                              e.preventDefault();
-                              const step = e.shiftKey ? 5 : 1;
-                              const delta = e.key === 'ArrowRight' ? step : -step;
-                              const nextStart = Math.max(
-                                0,
-                                duration > 0 ? Math.min(duration, seg.startSec + delta) : seg.startSec + delta,
-                              );
-                              updateSegmentStartSec(seg.id, nextStart);
-                            }
-                          }}
-                          title="کلیک: پرش پخش‌کننده به این زمان | درگ به چپ و راست: تنظیم دقیق زمان"
-                          aria-label={`زمان بند ${seg.speaker}: ${formatTimestamp(seg.startSec)}`}
-                          className={`font-mono text-xs tabular-nums cursor-ew-resize select-none transition-colors ${
-                            scrubbingSegId === seg.id
-                              ? 'text-blue-700 dark:text-blue-300 underline'
-                              : 'text-blue-600 dark:text-blue-400 hover:underline'
-                          }`}
-                          dir="ltr"
-                        >
-                          [{formatTimestamp(seg.startSec)}]
-                        </button>
-
-                        <input
-                          type="text"
-                          value={seg.speaker}
-                          onChange={(e) =>
-                            setSegments((prev) =>
-                              prev.map((item) =>
-                                item.id === seg.id ? { ...item, speaker: e.target.value } : item,
-                              ),
-                            )
-                          }
-                          aria-label="نام گوینده"
-                          className="w-36 rounded-md border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2 py-1 text-xs font-bold text-zinc-900 dark:text-zinc-100"
-                        />
-
-                        <label className="inline-flex items-center gap-1 text-xs text-zinc-500 dark:text-zinc-400 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={Boolean(seg.uncertainSpeaker)}
-                            onChange={(e) =>
-                              setSegments((prev) =>
-                                prev.map((item) =>
-                                  item.id === seg.id
-                                    ? { ...item, uncertainSpeaker: e.target.checked }
-                                    : item,
-                                ),
-                              )
-                            }
-                            className="rounded border-zinc-300"
-                          />
-                          <span>گوینده نامشخص (؟)</span>
-                        </label>
-
-                        <label className="inline-flex items-center gap-1 text-xs text-zinc-500 dark:text-zinc-400 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={Boolean(seg.isLyrics)}
-                            onChange={(e) =>
-                              setSegments((prev) =>
-                                prev.map((item) =>
-                                  item.id === seg.id ? { ...item, isLyrics: e.target.checked } : item,
-                                ),
-                              )
-                            }
-                            className="rounded border-zinc-300"
-                          />
-                          <Music className="w-3 h-3" />
-                          <span>ترانه</span>
-                        </label>
-                      </div>
-
-                      <div className="flex items-center gap-3">
-                        <span
-                          className={`font-mono text-xs tabular-nums ${
-                            isOver500
-                              ? 'text-red-600 dark:text-red-400 font-semibold'
-                              : 'text-zinc-400 dark:text-zinc-500'
-                          }`}
-                        >
-                          {seg.text.length}/500
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setSegments((prev) => prev.filter((item) => item.id !== seg.id))
-                          }
-                          aria-label={`حذف بند ${seg.speaker}`}
-                          className="text-zinc-400 hover:text-red-600 dark:hover:text-red-400 p-1"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </div>
-
-                    <textarea
-                      ref={(el) => {
-                        textareasRef.current[seg.id] = el;
-                      }}
-                      rows={Math.max(2, Math.ceil(seg.text.length / 85))}
-                      value={seg.text}
-                      onFocus={() => setActiveSegId(seg.id)}
-                      onChange={(e) =>
-                        setSegments((prev) =>
-                          prev.map((item) =>
-                            item.id === seg.id ? { ...item, text: e.target.value } : item,
-                          ),
-                        )
-                      }
-                      aria-label={`متن ${seg.speaker}`}
-                      className="w-full rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-3 py-2 text-sm leading-7 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-blue-600/30"
-                    />
-
-                    {seg.pauseAfterSec && seg.pauseAfterSec > 10 && (
-                      <div className="mt-2 font-mono text-xs font-bold text-zinc-600 dark:text-zinc-400" dir="ltr">
-                        [pause {formatTimestamp(seg.endSec)}]
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
+            <div
+              ref={docContainerRef}
+              onFocusCapture={() => {
+                isTypingRef.current = true;
+              }}
+              onBlurCapture={() => {
+                isTypingRef.current = false;
+              }}
+              className="max-h-[66vh] overflow-y-auto divide-y divide-zinc-100 dark:divide-zinc-800/70 bg-white dark:bg-zinc-950/30"
+            >
+              {segments.map((seg) => (
+                <DocumentLineRow
+                  key={seg.id}
+                  seg={seg}
+                  isActive={activeSegId === seg.id}
+                  isSynced={syncedSegId === seg.id}
+                  isScrubbing={scrubbingSegId === seg.id}
+                  onSelectAndSyncLine={handleSelectAndSyncLine}
+                  onTextChange={handleTextChange}
+                  onTimestampPointerDown={handleTimestampPointerDown}
+                  onTimestampClick={handleTimestampClick}
+                  onTimestampKeyDown={handleTimestampKeyDown}
+                  registerRowRef={registerRowRef}
+                  registerTextareaRef={registerTextareaRef}
+                />
+              ))}
             </div>
           )}
         </section>
@@ -810,6 +1267,11 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
                       type="button"
                       onClick={() => {
                         setActiveSegId(issue.segmentId);
+                        setSyncedSegId(issue.segmentId);
+                        rowRefs.current[issue.segmentId]?.scrollIntoView({
+                          block: 'center',
+                          behavior: 'smooth',
+                        });
                         textareasRef.current[issue.segmentId]?.focus();
                       }}
                       className="w-full text-right rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/20 px-3 py-2 text-xs text-amber-900 dark:text-amber-200 hover:bg-amber-100/70 dark:hover:bg-amber-950/40 transition-colors flex items-start gap-2"

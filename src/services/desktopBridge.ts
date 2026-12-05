@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
   AudioSourceKind,
@@ -10,6 +10,24 @@ import type {
 
 export function isTauriDesktop(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+export async function loadAppSettingsFromDisk(): Promise<string | null> {
+  if (!isTauriDesktop()) return null;
+  try {
+    return await invoke<string | null>('load_app_settings');
+  } catch {
+    return null;
+  }
+}
+
+export async function saveAppSettingsToDisk(settingsJson: string): Promise<void> {
+  if (!isTauriDesktop()) return;
+  try {
+    await invoke('save_app_settings', { settingsJson });
+  } catch {
+    // Fallback to localStorage already saved synchronously
+  }
 }
 
 export async function getHardwareCapabilities(): Promise<HardwareCapabilities> {
@@ -57,7 +75,7 @@ export async function importLocalModelFile(params: {
   sourcePath: string;
   targetFilename?: string;
   expectedSha256?: string;
-}): Promise<{ localPath: string; sha256: string; sizeBytes: number }> {
+}): Promise<{ filename: string; localPath: string; sha256: string; sizeBytes: number }> {
   if (!isTauriDesktop()) {
     throw new Error('در پیش‌نمایش وب از دکمه افزودن فایل مدل استفاده کنید.');
   }
@@ -68,7 +86,7 @@ export async function pickAndImportModelFile(params: {
   modelId: string;
   targetFilename?: string;
   expectedSha256?: string;
-}): Promise<{ localPath: string; sha256: string; sizeBytes: number } | null> {
+}): Promise<{ filename: string; localPath: string; sha256: string; sizeBytes: number } | null> {
   if (!isTauriDesktop()) return null;
   return invoke('pick_and_import_model', params);
 }
@@ -76,6 +94,96 @@ export async function pickAndImportModelFile(params: {
 export async function listInstalledModels(): Promise<Record<string, ModelRuntimeState>> {
   if (!isTauriDesktop()) return {};
   return invoke('list_installed_models');
+}
+
+export async function deleteInstalledModel(filename: string): Promise<void> {
+  if (!isTauriDesktop()) return;
+  return invoke('delete_installed_model', { filename });
+}
+
+export async function pickMediaFile(): Promise<{
+  path: string;
+  name: string;
+  sizeBytes: number;
+} | null> {
+  if (!isTauriDesktop()) return null;
+  return invoke('pick_media_file');
+}
+
+export function resolveMediaPlaybackSrc(filePath: string): string {
+  if (!isTauriDesktop()) return filePath;
+  return convertFileSrc(filePath);
+}
+
+export async function saveExportFile(params: {
+  defaultName: string;
+  filterName: string;
+  extensions: string[];
+  bytes: Uint8Array;
+  mimeType: string;
+}): Promise<{ saved: boolean; path?: string }> {
+  if (isTauriDesktop()) {
+    const savedPath = await invoke<string | null>('save_export_file', {
+      defaultName: params.defaultName,
+      filterName: params.filterName,
+      extensions: params.extensions,
+      data: Array.from(params.bytes),
+    });
+    return savedPath ? { saved: true, path: savedPath } : { saved: false };
+  }
+
+  // Modern Chromium browsers support native Save As dialog via File System Access API
+  const win = window as Window & {
+    showSaveFilePicker?: (opts: {
+      suggestedName?: string;
+      types?: Array<{ description?: string; accept: Record<string, string[]> }>;
+    }) => Promise<{
+      name: string;
+      createWritable: () => Promise<{
+        write: (data: BlobPart) => Promise<void>;
+        close: () => Promise<void>;
+      }>;
+    }>;
+  };
+
+  if (typeof win.showSaveFilePicker === 'function') {
+    try {
+      const acceptExts = params.extensions.map((ext) =>
+        ext.startsWith('.') ? ext : `.${ext}`,
+      );
+      const handle = await win.showSaveFilePicker({
+        suggestedName: params.defaultName,
+        types: [
+          {
+            description: params.filterName,
+            accept: { [params.mimeType]: acceptExts },
+          },
+        ],
+      });
+      const writable = await handle.createWritable();
+      const bufferCopy = new Uint8Array(params.bytes).buffer;
+      await writable.write(new Blob([bufferCopy], { type: params.mimeType }));
+      await writable.close();
+      return { saved: true, path: handle.name };
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return { saved: false };
+      }
+      // Fall through to anchor download if blocked by iframe cross-origin policy
+    }
+  }
+
+  const bufferCopy = new Uint8Array(params.bytes).buffer;
+  const blob = new Blob([bufferCopy], { type: params.mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = params.defaultName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+  return { saved: true, path: params.defaultName };
 }
 
 export async function transcribeMediaFile(params: {
@@ -115,12 +223,42 @@ export async function listenDownloadProgress(
   });
 }
 
+export async function listenTranscriptionProgress(
+  handler: (payload: { stage: string; percent: number; message: string }) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriDesktop()) return () => {};
+  return listen('transcription-progress', (event) => {
+    handler(event.payload as { stage: string; percent: number; message: string });
+  });
+}
+
 export async function listenLiveTranscriptSegment(
   handler: (segment: TranscriptSegment) => void,
 ): Promise<UnlistenFn> {
   if (!isTauriDesktop()) return () => {};
   return listen('live-transcript-segment', (event) => {
     handler(event.payload as TranscriptSegment);
+  });
+}
+
+export async function listenLiveCaptureError(
+  handler: (message: string) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriDesktop()) return () => {};
+  return listen('live-capture-error', (event) => {
+    handler(String(event.payload ?? 'خطا در ضبط زنده صدا'));
+  });
+}
+
+export async function listenLiveAudioLevel(
+  handler: (levelPct: number) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriDesktop()) return () => {};
+  return listen('live-audio-level', (event) => {
+    const payload = event.payload as { levelPct?: number };
+    if (typeof payload?.levelPct === 'number') {
+      handler(payload.levelPct);
+    }
   });
 }
 

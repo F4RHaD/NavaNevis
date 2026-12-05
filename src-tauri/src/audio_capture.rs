@@ -1,8 +1,9 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Sample, SampleFormat, Stream, StreamConfig};
+use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
 use crate::whisper_engine::{self, ComputeBackend, LiveSegment};
@@ -10,6 +11,12 @@ use crate::whisper_engine::{self, ComputeBackend, LiveSegment};
 #[derive(Default)]
 pub struct AudioCaptureState {
     pub running_flag: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LiveLevelPayload {
+    level_pct: u8,
 }
 
 fn resample_linear_mono(samples: &[f32], channels: usize, src_rate: u32, dst_rate: u32) -> Vec<f32> {
@@ -45,6 +52,7 @@ fn build_capture_stream<T>(
     device: &cpal::Device,
     config: &StreamConfig,
     ring: Arc<Mutex<Vec<f32>>>,
+    latest_rms: Arc<Mutex<f32>>,
     src_rate: u32,
 ) -> Result<Stream, String>
 where
@@ -58,8 +66,16 @@ where
             move |data: &[T], _| {
                 let floats: Vec<f32> = data.iter().map(|&s| f32::from_sample(s)).collect();
                 let resampled = resample_linear_mono(&floats, channels, src_rate, 16_000);
-                if let Ok(mut buf) = ring.lock() {
-                    buf.extend_from_slice(&resampled);
+                if !resampled.is_empty() {
+                    let rms = (resampled.iter().map(|s| s * s).sum::<f32>()
+                        / resampled.len() as f32)
+                        .sqrt();
+                    if let Ok(mut lv) = latest_rms.lock() {
+                        *lv = (*lv * 0.5).max(rms);
+                    }
+                    if let Ok(mut buf) = ring.lock() {
+                        buf.extend_from_slice(&resampled);
+                    }
                 }
             },
             |err| {
@@ -88,68 +104,151 @@ pub fn start_capture(
 
     let worker_stop = stop_flag.clone();
     std::thread::spawn(move || {
+        // Load Whisper model ONCE before capture loop so chunks transcribe fast without reloading 1.5GB
+        let ctx = match whisper_engine::load_whisper_context(&model_path, backend) {
+            Ok(c) => c,
+            Err(err) => {
+                let _ = app.emit("live-capture-error", err);
+                return;
+            }
+        };
+
         let host = cpal::default_host();
         let buffer = Arc::new(Mutex::new(Vec::<f32>::new()));
+        let latest_rms = Arc::new(Mutex::new(0.0_f32));
         let mut streams: Vec<Stream> = Vec::new();
+        let mut init_errors: Vec<String> = Vec::new();
 
         // Physical microphone
         if source == "microphone" || source == "mic_and_loopback" {
-            if let Some(mic) = host.default_input_device() {
-                if let Ok(cfg) = mic.default_input_config() {
-                    let fmt = cfg.sample_format();
-                    let sc = cfg.config();
-                    let rate = sc.sample_rate.0;
-                    let res = match fmt {
-                        SampleFormat::F32 => build_capture_stream::<f32>(&mic, &sc, buffer.clone(), rate),
-                        SampleFormat::I16 => build_capture_stream::<i16>(&mic, &sc, buffer.clone(), rate),
-                        SampleFormat::U16 => build_capture_stream::<u16>(&mic, &sc, buffer.clone(), rate),
-                        _ => Err("فرمت میکروفون پشتیبانی نمی‌شود".into()),
-                    };
-                    if let Ok(stream) = res {
-                        if stream.play().is_ok() {
-                            streams.push(stream);
+            match host.default_input_device() {
+                Some(mic) => match mic.default_input_config() {
+                    Ok(cfg) => {
+                        let fmt = cfg.sample_format();
+                        let sc = cfg.config();
+                        let rate = sc.sample_rate.0;
+                        let res = match fmt {
+                            SampleFormat::F32 => build_capture_stream::<f32>(
+                                &mic,
+                                &sc,
+                                buffer.clone(),
+                                latest_rms.clone(),
+                                rate,
+                            ),
+                            SampleFormat::I16 => build_capture_stream::<i16>(
+                                &mic,
+                                &sc,
+                                buffer.clone(),
+                                latest_rms.clone(),
+                                rate,
+                            ),
+                            SampleFormat::U16 => build_capture_stream::<u16>(
+                                &mic,
+                                &sc,
+                                buffer.clone(),
+                                latest_rms.clone(),
+                                rate,
+                            ),
+                            _ => Err("فرمت میکروفون پشتیبانی نمی‌شود".into()),
+                        };
+                        match res {
+                            Ok(stream) => {
+                                if let Err(e) = stream.play() {
+                                    init_errors.push(format!("خطا در شروع میکروفون: {e}"));
+                                } else {
+                                    streams.push(stream);
+                                }
+                            }
+                            Err(e) => init_errors.push(e),
                         }
                     }
-                }
+                    Err(e) => init_errors.push(format!("پیکربندی میکروفون یافت نشد: {e}")),
+                },
+                None => init_errors.push("میکروفون فعالی در ویندوز پیدا نشد.".into()),
             }
         }
 
         // Windows WASAPI Loopback (browser & system audio)
         if source == "system_loopback" || source == "mic_and_loopback" {
-            if let Some(out_dev) = host.default_output_device() {
-                if let Ok(cfg) = out_dev.default_output_config() {
-                    let fmt = cfg.sample_format();
-                    let sc = cfg.config();
-                    let rate = sc.sample_rate.0;
-                    let res = match fmt {
-                        SampleFormat::F32 => build_capture_stream::<f32>(&out_dev, &sc, buffer.clone(), rate),
-                        SampleFormat::I16 => build_capture_stream::<i16>(&out_dev, &sc, buffer.clone(), rate),
-                        SampleFormat::U16 => build_capture_stream::<u16>(&out_dev, &sc, buffer.clone(), rate),
-                        _ => Err("فرمت خروجی ویندوز پشتیبانی نمی‌شود".into()),
-                    };
-                    if let Ok(stream) = res {
-                        if stream.play().is_ok() {
-                            streams.push(stream);
+            match host.default_output_device() {
+                Some(out_dev) => match out_dev.default_output_config() {
+                    Ok(cfg) => {
+                        let fmt = cfg.sample_format();
+                        let sc = cfg.config();
+                        let rate = sc.sample_rate.0;
+                        let res = match fmt {
+                            SampleFormat::F32 => build_capture_stream::<f32>(
+                                &out_dev,
+                                &sc,
+                                buffer.clone(),
+                                latest_rms.clone(),
+                                rate,
+                            ),
+                            SampleFormat::I16 => build_capture_stream::<i16>(
+                                &out_dev,
+                                &sc,
+                                buffer.clone(),
+                                latest_rms.clone(),
+                                rate,
+                            ),
+                            SampleFormat::U16 => build_capture_stream::<u16>(
+                                &out_dev,
+                                &sc,
+                                buffer.clone(),
+                                latest_rms.clone(),
+                                rate,
+                            ),
+                            _ => Err("فرمت خروجی ویندوز پشتیبانی نمی‌شود".into()),
+                        };
+                        match res {
+                            Ok(stream) => {
+                                if let Err(e) = stream.play() {
+                                    init_errors.push(format!("خطا در شروع ضبط صدای سیستم: {e}"));
+                                } else {
+                                    streams.push(stream);
+                                }
+                            }
+                            Err(e) => init_errors.push(e),
                         }
                     }
-                }
+                    Err(e) => init_errors.push(format!("پیکربندی خروجی ویندوز خوانده نشد: {e}")),
+                },
+                None => init_errors.push("دستگاه خروجی صدای ویندوز پیدا نشد.".into()),
             }
         }
 
         if streams.is_empty() {
-            let _ = app.emit("live-capture-error", "دستگاه صوتی ورودی یا خروجی ویندوز پیدا نشد.");
+            let msg = if init_errors.is_empty() {
+                "دستگاه صوتی ورودی یا خروجی ویندوز پیدا نشد.".to_string()
+            } else {
+                init_errors.join(" | ")
+            };
+            let _ = app.emit("live-capture-error", msg);
             return;
         }
 
         let mut elapsed_sec = 0.0_f64;
         let mut silence_acc_sec = 0.0_f64;
         let mut chunk_index = 0_usize;
+        let mut last_chunk_at = Instant::now();
 
         while !worker_stop.load(Ordering::Relaxed) {
-            std::thread::sleep(Duration::from_millis(3500));
+            std::thread::sleep(Duration::from_millis(120));
             if worker_stop.load(Ordering::Relaxed) {
                 break;
             }
+
+            // Emit real-time audio level meter
+            if let Ok(mut lv) = latest_rms.lock() {
+                let pct = ((*lv * 500.0).min(100.0)).round() as u8;
+                *lv = 0.0;
+                let _ = app.emit("live-audio-level", LiveLevelPayload { level_pct: pct });
+            }
+
+            if last_chunk_at.elapsed() < Duration::from_millis(3200) {
+                continue;
+            }
+            last_chunk_at = Instant::now();
 
             let samples: Vec<f32> = {
                 if let Ok(mut guard) = buffer.lock() {
@@ -160,6 +259,7 @@ pub fn start_capture(
             };
 
             if samples.len() < 8000 {
+                elapsed_sec += 3.2;
                 continue;
             }
 
@@ -167,7 +267,7 @@ pub fn start_capture(
             let rms = (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt();
 
             // VAD silence threshold
-            if rms < 0.008 {
+            if rms < 0.0035 {
                 silence_acc_sec += chunk_dur;
                 elapsed_sec += chunk_dur;
                 if silence_acc_sec > 10.0 {
@@ -176,7 +276,7 @@ pub fn start_capture(
                         "live-transcript-segment",
                         LiveSegment {
                             id: format!("live_{chunk_index}"),
-                            start_sec: elapsed_sec - chunk_dur,
+                            start_sec: (elapsed_sec - chunk_dur).max(0.0),
                             end_sec: elapsed_sec,
                             speaker: if source == "system_loopback" {
                                 "صدای سیستم".into()
@@ -197,7 +297,7 @@ pub fn start_capture(
                     "live-transcript-segment",
                     LiveSegment {
                         id: format!("live_sil_{chunk_index}"),
-                        start_sec: elapsed_sec - silence_acc_sec,
+                        start_sec: (elapsed_sec - silence_acc_sec).max(0.0),
                         end_sec: elapsed_sec,
                         speaker: "گوینده‌ی ۱".into(),
                         text: "[سکوت]".into(),
@@ -206,24 +306,40 @@ pub fn start_capture(
             }
             silence_acc_sec = 0.0;
 
-            if let Ok(text) = whisper_engine::transcribe_live_chunk(&model_path, &samples, backend) {
-                let trimmed = text.trim();
-                if !trimmed.is_empty() {
-                    chunk_index += 1;
-                    let _ = app.emit(
-                        "live-transcript-segment",
-                        LiveSegment {
-                            id: format!("live_{chunk_index}"),
-                            start_sec: elapsed_sec,
-                            end_sec: elapsed_sec + chunk_dur,
-                            speaker: if source == "system_loopback" {
-                                "صدای سیستم".into()
-                            } else {
-                                "گوینده‌ی ۱".into()
+            match whisper_engine::transcribe_pcm_with_context::<fn(i32)>(
+                &ctx,
+                &samples,
+                "fa",
+                None,
+            ) {
+                Ok(segs) => {
+                    let combined = segs
+                        .into_iter()
+                        .map(|s| s.text)
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let trimmed = combined.trim();
+                    if !trimmed.is_empty() {
+                        chunk_index += 1;
+                        let _ = app.emit(
+                            "live-transcript-segment",
+                            LiveSegment {
+                                id: format!("live_{chunk_index}"),
+                                start_sec: elapsed_sec,
+                                end_sec: elapsed_sec + chunk_dur,
+                                speaker: if source == "system_loopback" {
+                                    "صدای سیستم".into()
+                                } else {
+                                    "گوینده‌ی ۱".into()
+                                },
+                                text: trimmed.to_string(),
                             },
-                            text: trimmed.to_string(),
-                        },
-                    );
+                        );
+                    }
+                }
+                Err(err) => {
+                    let _ = app.emit("live-capture-error", err);
+                    break;
                 }
             }
             elapsed_sec += chunk_dur;

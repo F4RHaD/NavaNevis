@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Mic, MonitorSpeaker, Radio, Square, ArrowLeft } from 'lucide-react';
+import { Mic, MonitorSpeaker, Radio, Square, ArrowLeft, Download } from 'lucide-react';
 import {
   isTauriDesktop,
+  listenLiveAudioLevel,
+  listenLiveCaptureError,
   listenLiveTranscriptSegment,
   startLiveAudioCapture,
   stopLiveAudioCapture,
@@ -16,12 +18,16 @@ import type {
 
 interface Props {
   selectedModel: ModelSpec;
+  isSelectedModelInstalled: boolean;
+  onGoToModels: () => void;
   backend: ComputeBackend;
   onSendToWorkbench: (segments: TranscriptSegment[]) => void;
 }
 
 export const LiveCaptureView: React.FC<Props> = ({
   selectedModel,
+  isSelectedModelInstalled,
+  onGoToModels,
   backend,
   onSendToWorkbench,
 }) => {
@@ -37,15 +43,34 @@ export const LiveCaptureView: React.FC<Props> = ({
   const audioCtxRef = useRef<AudioContext | null>(null);
 
   useEffect(() => {
-    let unlisten: (() => void) | undefined;
+    let unlistenSeg: (() => void) | undefined;
+    let unlistenErr: (() => void) | undefined;
+    let unlistenLvl: (() => void) | undefined;
+
     listenLiveTranscriptSegment((seg) => {
       setLiveSegments((prev) => [...prev, seg]);
     }).then((fn) => {
-      unlisten = fn;
+      unlistenSeg = fn;
+    });
+
+    listenLiveCaptureError((msg) => {
+      setErrorMsg(msg);
+      setIsRecording(false);
+      setLevelPct(0);
+    }).then((fn) => {
+      unlistenErr = fn;
+    });
+
+    listenLiveAudioLevel((pct) => {
+      setLevelPct(pct);
+    }).then((fn) => {
+      unlistenLvl = fn;
     });
 
     return () => {
-      if (unlisten) unlisten();
+      if (unlistenSeg) unlistenSeg();
+      if (unlistenErr) unlistenErr();
+      if (unlistenLvl) unlistenLvl();
     };
   }, []);
 
@@ -90,6 +115,12 @@ export const LiveCaptureView: React.FC<Props> = ({
     setElapsedSec(0);
 
     if (isTauriDesktop()) {
+      if (!isSelectedModelInstalled) {
+        setErrorMsg(
+          `مدل «${selectedModel.name}» هنوز نصب نشده است. لطفاً ابتدا از بخش مدیریت مدل‌ها آن را دانلود یا اضافه کنید.`,
+        );
+        return;
+      }
       try {
         await startLiveAudioCapture({
           source,
@@ -144,7 +175,8 @@ export const LiveCaptureView: React.FC<Props> = ({
               تبدیل آنلاین گفتار به متن (میکروفون و صدای ویندوز)
             </h2>
             <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
-              مدل فعال: {selectedModel.name} · موتور: {backend.toUpperCase()}
+              مدل فعال: <span dir="ltr">{selectedModel.name}</span> · وضعیت:{' '}
+              {isSelectedModelInstalled ? 'آماده' : 'نصب‌نشده'} · موتور: {backend.toUpperCase()}
             </p>
           </div>
 
@@ -175,6 +207,22 @@ export const LiveCaptureView: React.FC<Props> = ({
             </button>
           </div>
         </div>
+
+        {!isSelectedModelInstalled && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 dark:border-amber-900 bg-amber-50/80 dark:bg-amber-950/30 px-4 py-3 text-xs text-amber-900 dark:text-amber-200">
+            <span>
+              برای تبدیل زنده گفتار به متن، ابتدا باید مدل «{selectedModel.name}» را دانلود یا از سیستم اضافه کنید.
+            </span>
+            <button
+              type="button"
+              onClick={onGoToModels}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-medium whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>رفتن به مدیریت مدل‌ها</span>
+            </button>
+          </div>
+        )}
 
         {/* Source Selection */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -266,7 +314,7 @@ export const LiveCaptureView: React.FC<Props> = ({
         {liveSegments.length === 0 ? (
           <p className="text-xs text-zinc-500 dark:text-zinc-400 py-8 text-center">
             {isRecording
-              ? 'در حال شنود جریان صوتی؛ جملات پس از پردازش در هر بازه ۳٫۵ ثانیه‌ای اینجا ظاهر می‌شوند.'
+              ? 'در حال شنود جریان صوتی؛ جملات پس از پردازش در هر بازه ۳ ثانیه‌ای اینجا ظاهر می‌شوند.'
               : 'با زدن دکمه «شروع ضبط و تبدیل زنده»، جملات به‌صورت پیوسته اینجا ثبت می‌شوند.'}
           </p>
         ) : (

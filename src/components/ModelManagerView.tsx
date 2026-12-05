@@ -1,17 +1,17 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   CheckCircle2,
   Download,
   FolderInput,
   Pause,
   Play,
+  Trash2,
 } from 'lucide-react';
-import { PERSIAN_MODEL_CATALOG } from '../data/models';
+import { extractBasename, matchCatalogModel } from '../rules/gotranscript';
 import {
   computeBrowserFileSha256,
+  deleteInstalledModel,
   isTauriDesktop,
-  listInstalledModels,
-  listenDownloadProgress,
   pauseModelDownload,
   pickAndImportModelFile,
   resumeModelDownload,
@@ -20,8 +20,14 @@ import {
 import type { ModelRuntimeState, ModelSpec } from '../types/transcription';
 
 interface Props {
+  catalog: ModelSpec[];
   selectedModelId: string;
+  runtimeMap: Record<string, ModelRuntimeState>;
+  setRuntimeMap: React.Dispatch<React.SetStateAction<Record<string, ModelRuntimeState>>>;
   onSelectModel: (model: ModelSpec) => void;
+  onRegisterCustomModel: (model: ModelSpec) => void;
+  onRemoveCustomModel: (modelId: string) => void;
+  onRefreshInstalled: () => Promise<void>;
 }
 
 const DEFAULT_PARALLEL_CONNECTIONS = 6;
@@ -58,31 +64,17 @@ async function checkBrowserGgmlHeader(file: File): Promise<string | null> {
 }
 
 export const ModelManagerView: React.FC<Props> = ({
+  catalog,
   selectedModelId,
+  runtimeMap,
+  setRuntimeMap,
   onSelectModel,
+  onRegisterCustomModel,
+  onRemoveCustomModel,
+  onRefreshInstalled,
 }) => {
-  const [runtimeMap, setRuntimeMap] = useState<Record<string, ModelRuntimeState>>({});
   const [feedback, setFeedback] = useState<{ kind: 'info' | 'success' | 'error'; text: string } | null>(null);
   const [isVerifyingFile, setIsVerifyingFile] = useState(false);
-
-  useEffect(() => {
-    listInstalledModels().then((installed) => {
-      if (Object.keys(installed).length > 0) {
-        setRuntimeMap((prev) => ({ ...prev, ...installed }));
-      }
-    });
-
-    let unlisten: (() => void) | undefined;
-    listenDownloadProgress(({ modelId, state }) => {
-      setRuntimeMap((prev) => ({ ...prev, [modelId]: state }));
-    }).then((fn) => {
-      unlisten = fn;
-    });
-
-    return () => {
-      if (unlisten) unlisten();
-    };
-  }, []);
 
   const handleStartDownload = async (model: ModelSpec) => {
     setFeedback(null);
@@ -103,6 +95,67 @@ export const ModelManagerView: React.FC<Props> = ({
     });
   };
 
+  const applyImportedResult = (
+    targetModel: ModelSpec | undefined,
+    filename: string,
+    localPath: string,
+    sizeBytes: number,
+    sha256: string,
+  ) => {
+    const matched = targetModel ?? matchCatalogModel(catalog, filename, sha256) ?? undefined;
+    const state: ModelRuntimeState = {
+      status: 'installed',
+      downloadedBytes: sizeBytes,
+      totalBytes: sizeBytes,
+      speedBytesPerSec: 0,
+      etaSeconds: 0,
+      connections: 0,
+      localPath,
+      verifiedSha256: sha256,
+    };
+
+    if (matched) {
+      setRuntimeMap((prev) => ({
+        ...prev,
+        [matched.id]: state,
+        [matched.filename]: state,
+        [filename]: state,
+      }));
+      onSelectModel(matched);
+      setFeedback({
+        kind: 'success',
+        text: `مدل «${matched.name}» با موفقیت بررسی، نصب و فعال شد.`,
+      });
+    } else {
+      const customSpec: ModelSpec = {
+        id: `custom-${filename}`,
+        name: filename.replace(/\.bin$/i, ''),
+        repoId: 'local-import',
+        filename,
+        format: 'ggml',
+        quantization: 'Custom GGML',
+        sizeBytes,
+        sizeLabel: formatBytes(sizeBytes),
+        minVramGb: 2,
+        recommendedFor: 'مدل شخصی اضافه‌شده از سیستم',
+        downloadUrl: '',
+        sha256,
+        notes: 'فایل مدل گفتار به متن اضافه‌شده از کامپیوتر شما.',
+      };
+      onRegisterCustomModel(customSpec);
+      setRuntimeMap((prev) => ({
+        ...prev,
+        [customSpec.id]: state,
+        [customSpec.filename]: state,
+      }));
+      onSelectModel(customSpec);
+      setFeedback({
+        kind: 'success',
+        text: `مدل شخصی «${customSpec.name}» با موفقیت بررسی، نصب و فعال شد.`,
+      });
+    }
+  };
+
   const handleDesktopImport = async (targetModel?: ModelSpec) => {
     setFeedback(null);
     setIsVerifyingFile(true);
@@ -114,26 +167,9 @@ export const ModelManagerView: React.FC<Props> = ({
       });
       if (!result) return;
 
-      const key = targetModel ? targetModel.id : result.localPath;
-      setRuntimeMap((prev) => ({
-        ...prev,
-        [key]: {
-          status: 'installed',
-          downloadedBytes: result.sizeBytes,
-          totalBytes: result.sizeBytes,
-          speedBytesPerSec: 0,
-          etaSeconds: 0,
-          connections: 0,
-          localPath: result.localPath,
-          verifiedSha256: result.sha256,
-        },
-      }));
-      setFeedback({
-        kind: 'success',
-        text: targetModel
-          ? `مدل «${targetModel.name}» با موفقیت بررسی و آماده استفاده شد.`
-          : 'فایل مدل انتخاب‌شده با موفقیت بررسی و به برنامه اضافه شد.',
-      });
+      const filename = result.filename || extractBasename(result.localPath);
+      applyImportedResult(targetModel, filename, result.localPath, result.sizeBytes, result.sha256);
+      await onRefreshInstalled();
     } catch (err) {
       setFeedback({
         kind: 'error',
@@ -162,7 +198,6 @@ export const ModelManagerView: React.FC<Props> = ({
       }
 
       const sha256 = await computeBrowserFileSha256(file);
-      const key = targetModel ? targetModel.id : `imported-${file.name}`;
       const expected = targetModel?.sha256;
       const hasKnownSha =
         expected && !expected.startsWith('verify-') && !expected.startsWith('generated-');
@@ -176,25 +211,36 @@ export const ModelManagerView: React.FC<Props> = ({
         return;
       }
 
-      setRuntimeMap((prev) => ({
-        ...prev,
-        [key]: {
-          status: 'installed',
-          downloadedBytes: file.size,
-          totalBytes: file.size,
-          speedBytesPerSec: 0,
-          etaSeconds: 0,
-          connections: 0,
-          localPath: file.name,
-          verifiedSha256: sha256,
-        },
-      }));
-      setFeedback({
-        kind: 'success',
-        text: `فایل مدل «${file.name}» با موفقیت بررسی و آماده استفاده شد.`,
-      });
+      applyImportedResult(targetModel, targetModel?.filename ?? file.name, file.name, file.size, sha256);
     } finally {
       setIsVerifyingFile(false);
+    }
+  };
+
+  const handleDeleteModel = async (model: ModelSpec) => {
+    setFeedback(null);
+    try {
+      if (isTauriDesktop()) {
+        await deleteInstalledModel(model.filename);
+      }
+      setRuntimeMap((prev) => {
+        const next = { ...prev };
+        delete next[model.id];
+        delete next[model.filename];
+        return next;
+      });
+      if (model.repoId === 'local-import') {
+        onRemoveCustomModel(model.id);
+      }
+      setFeedback({
+        kind: 'info',
+        text: `فایل مدل «${model.name}» از حافظه برنامه حذف شد.`,
+      });
+    } catch (err) {
+      setFeedback({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'حذف فایل مدل ناموفق بود.',
+      });
     }
   };
 
@@ -253,8 +299,9 @@ export const ModelManagerView: React.FC<Props> = ({
 
       {/* Model Cards */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        {PERSIAN_MODEL_CATALOG.map((model) => {
+        {catalog.map((model) => {
           const state = runtimeMap[model.id] || runtimeMap[model.filename];
+          const isInstalled = state?.status === 'installed';
           const isSelected = selectedModelId === model.id;
           const pct =
             state && state.totalBytes > 0
@@ -330,9 +377,9 @@ export const ModelManagerView: React.FC<Props> = ({
                 </div>
               )}
 
-              {state?.status === 'installed' && (
+              {isInstalled && (
                 <div className="flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-400">
-                  <CheckCircle2 className="w-4 h-4" />
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
                   <span>نصب‌شده و آماده استفاده</span>
                 </div>
               )}
@@ -343,7 +390,18 @@ export const ModelManagerView: React.FC<Props> = ({
 
               {/* Action Controls */}
               <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-zinc-100 dark:border-zinc-800">
-                {state?.status === 'downloading' ? (
+                {isInstalled ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteModel(model)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-200 dark:border-red-900/60 text-xs font-medium text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/30"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>حذف مدل</span>
+                    </button>
+                  </>
+                ) : state?.status === 'downloading' ? (
                   <button
                     type="button"
                     onClick={() => pauseModelDownload(model.id)}
@@ -361,7 +419,7 @@ export const ModelManagerView: React.FC<Props> = ({
                     <Play className="w-3.5 h-3.5" />
                     <span>ادامه دانلود</span>
                   </button>
-                ) : (
+                ) : model.downloadUrl ? (
                   <button
                     type="button"
                     onClick={() => handleStartDownload(model)}
@@ -370,29 +428,31 @@ export const ModelManagerView: React.FC<Props> = ({
                     <Download className="w-3.5 h-3.5" />
                     <span>دانلود مدل</span>
                   </button>
-                )}
+                ) : null}
 
-                {isTauriDesktop() ? (
-                  <button
-                    type="button"
-                    disabled={isVerifyingFile}
-                    onClick={() => handleDesktopImport(model)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-xs font-medium text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer disabled:opacity-60"
-                  >
-                    <FolderInput className="w-3.5 h-3.5" />
-                    <span>افزودن از کامپیوتر</span>
-                  </button>
-                ) : (
-                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-xs font-medium text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer">
-                    <FolderInput className="w-3.5 h-3.5" />
-                    <span>افزودن از کامپیوتر</span>
-                    <input
-                      type="file"
-                      accept=".bin"
-                      onChange={(e) => handleBrowserFileImport(e, model)}
-                      className="sr-only"
-                    />
-                  </label>
+                {model.repoId !== 'local-import' && (
+                  isTauriDesktop() ? (
+                    <button
+                      type="button"
+                      disabled={isVerifyingFile}
+                      onClick={() => handleDesktopImport(model)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-xs font-medium text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer disabled:opacity-60"
+                    >
+                      <FolderInput className="w-3.5 h-3.5" />
+                      <span>{isInstalled ? 'جایگزینی فایل از سیستم' : 'افزودن از کامپیوتر'}</span>
+                    </button>
+                  ) : (
+                    <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-xs font-medium text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer">
+                      <FolderInput className="w-3.5 h-3.5" />
+                      <span>{isInstalled ? 'جایگزینی فایل از سیستم' : 'افزودن از کامپیوتر'}</span>
+                      <input
+                        type="file"
+                        accept=".bin"
+                        onChange={(e) => handleBrowserFileImport(e, model)}
+                        className="sr-only"
+                      />
+                    </label>
+                  )
                 )}
               </div>
             </article>

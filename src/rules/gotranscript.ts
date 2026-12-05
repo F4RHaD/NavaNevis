@@ -76,6 +76,57 @@ export function computeScrubbedTimestampSeconds(
   return Math.max(0, Math.min(maxVal, stepped));
 }
 
+/**
+ * Maps a media playback timestamp to the matching segment in chronological order.
+ * Checks explicit [startSec, endSec] containment first, then falls back to the latest
+ * segment whose startSec <= currentTimeSec so timeline scrubbing always stays synced.
+ */
+export function findSegmentForTime(
+  segments: TranscriptSegment[],
+  currentTimeSec: number,
+): TranscriptSegment | null {
+  if (segments.length === 0) return null;
+  const t = Math.max(0, currentTimeSec);
+
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    if (t >= seg.startSec && t < seg.endSec) {
+      return seg;
+    }
+  }
+
+  let best: TranscriptSegment | null = null;
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    if (seg.startSec <= t && (!best || seg.startSec >= best.startSec)) {
+      best = seg;
+    }
+  }
+  return best ?? segments[0];
+}
+
+export function extractBasename(pathOrName: string): string {
+  const normalized = pathOrName.replace(/\\/g, '/');
+  const idx = normalized.lastIndexOf('/');
+  return idx >= 0 ? normalized.slice(idx + 1) : normalized;
+}
+
+export function matchCatalogModel<
+  T extends { id: string; filename: string; sha256: string },
+>(catalog: T[], pathOrFilename: string, sha256?: string): T | null {
+  const cleanSha = sha256?.trim().toLowerCase();
+  if (
+    cleanSha &&
+    !cleanSha.startsWith('verify-') &&
+    !cleanSha.startsWith('generated-')
+  ) {
+    const bySha = catalog.find((m) => m.sha256.trim().toLowerCase() === cleanSha);
+    if (bySha) return bySha;
+  }
+  const base = extractBasename(pathOrFilename).trim().toLowerCase();
+  return catalog.find((m) => m.filename.trim().toLowerCase() === base) ?? null;
+}
+
 export function toAsciiDigits(input: string): string {
   return input
     .replace(/[۰-۹]/g, (ch) => String(ch.charCodeAt(0) - 0x06f0))

@@ -79,23 +79,46 @@ pub fn read_wav_16k_f32(wav_path: &Path) -> Result<Vec<f32>, String> {
 }
 
 #[cfg(any(feature = "whisper-cpu", feature = "whisper-vulkan", feature = "whisper-cuda"))]
-pub fn transcribe_pcm_segments(
+pub use whisper_rs::WhisperContext;
+
+#[cfg(any(feature = "whisper-cpu", feature = "whisper-vulkan", feature = "whisper-cuda"))]
+pub fn load_whisper_context(
     model_path: &Path,
-    samples: &[f32],
-    language: &str,
     backend: ComputeBackend,
-) -> Result<Vec<LiveSegment>, String> {
-    use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
+) -> Result<WhisperContext, String> {
+    use whisper_rs::WhisperContextParameters;
+
+    let path_str = model_path.to_str().ok_or("مسیر مدل نامعتبر است")?;
+    let want_gpu = !matches!(backend, ComputeBackend::Cpu);
 
     let mut ctx_params = WhisperContextParameters::default();
-    let use_gpu = !matches!(backend, ComputeBackend::Cpu);
-    ctx_params.use_gpu(use_gpu);
+    ctx_params.use_gpu(want_gpu);
 
-    let ctx = WhisperContext::new_with_params(
-        model_path.to_str().ok_or("مسیر مدل نامعتبر است")?,
-        ctx_params,
-    )
-    .map_err(|e| format!("خطا در بارگذاری مدل Whisper: {e}"))?;
+    match WhisperContext::new_with_params(path_str, ctx_params) {
+        Ok(ctx) => Ok(ctx),
+        Err(gpu_err) if matches!(backend, ComputeBackend::Auto) && want_gpu => {
+            // Gracefully fall back to CPU if GPU initialization fails in Auto mode
+            let mut cpu_params = WhisperContextParameters::default();
+            cpu_params.use_gpu(false);
+            WhisperContext::new_with_params(path_str, cpu_params).map_err(|cpu_err| {
+                format!("خطا در بارگذاری مدل Whisper (GPU: {gpu_err} | CPU: {cpu_err})")
+            })
+        }
+        Err(err) => Err(format!("خطا در بارگذاری مدل Whisper: {err}")),
+    }
+}
+
+#[cfg(any(feature = "whisper-cpu", feature = "whisper-vulkan", feature = "whisper-cuda"))]
+pub fn transcribe_pcm_with_context<F>(
+    ctx: &WhisperContext,
+    samples: &[f32],
+    language: &str,
+    on_progress: Option<F>,
+) -> Result<Vec<LiveSegment>, String>
+where
+    F: FnMut(i32) + 'static,
+{
+    use whisper_rs::{FullParams, SamplingStrategy};
 
     let mut state = ctx
         .create_state()
@@ -110,6 +133,10 @@ pub fn transcribe_pcm_segments(
     params.set_print_progress(false);
     params.set_print_realtime(false);
     params.set_print_timestamps(false);
+
+    if let Some(cb) = on_progress {
+        params.set_progress_callback_safe(cb);
+    }
 
     state
         .full(params, samples)
@@ -141,25 +168,55 @@ pub fn transcribe_pcm_segments(
     Ok(out)
 }
 
+#[cfg(any(feature = "whisper-cpu", feature = "whisper-vulkan", feature = "whisper-cuda"))]
+pub fn transcribe_pcm_segments<F>(
+    model_path: &Path,
+    samples: &[f32],
+    language: &str,
+    backend: ComputeBackend,
+    on_progress: Option<F>,
+) -> Result<Vec<LiveSegment>, String>
+where
+    F: FnMut(i32) + 'static,
+{
+    let ctx = load_whisper_context(model_path, backend)?;
+    transcribe_pcm_with_context(&ctx, samples, language, on_progress)
+}
+
 #[cfg(not(any(feature = "whisper-cpu", feature = "whisper-vulkan", feature = "whisper-cuda")))]
-pub fn transcribe_pcm_segments(
+pub struct WhisperContext;
+
+#[cfg(not(any(feature = "whisper-cpu", feature = "whisper-vulkan", feature = "whisper-cuda")))]
+pub fn load_whisper_context(
+    _model_path: &Path,
+    _backend: ComputeBackend,
+) -> Result<WhisperContext, String> {
+    Err("موتور whisper.cpp در این بیلد فعال نشده است. با feature `whisper-vulkan` یا `whisper-cuda` کامپایل کنید.".into())
+}
+
+#[cfg(not(any(feature = "whisper-cpu", feature = "whisper-vulkan", feature = "whisper-cuda")))]
+pub fn transcribe_pcm_with_context<F>(
+    _ctx: &WhisperContext,
+    _samples: &[f32],
+    _language: &str,
+    _on_progress: Option<F>,
+) -> Result<Vec<LiveSegment>, String>
+where
+    F: FnMut(i32) + 'static,
+{
+    Err("موتور whisper.cpp در این بیلد فعال نشده است.".into())
+}
+
+#[cfg(not(any(feature = "whisper-cpu", feature = "whisper-vulkan", feature = "whisper-cuda")))]
+pub fn transcribe_pcm_segments<F>(
     _model_path: &Path,
     _samples: &[f32],
     _language: &str,
     _backend: ComputeBackend,
-) -> Result<Vec<LiveSegment>, String> {
+    _on_progress: Option<F>,
+) -> Result<Vec<LiveSegment>, String>
+where
+    F: FnMut(i32) + 'static,
+{
     Err("موتور whisper.cpp در این بیلد فعال نشده است. با feature `whisper-vulkan` یا `whisper-cuda` کامپایل کنید.".into())
-}
-
-pub fn transcribe_live_chunk(
-    model_path: &Path,
-    samples: &[f32],
-    backend: ComputeBackend,
-) -> Result<String, String> {
-    let segs = transcribe_pcm_segments(model_path, samples, "fa", backend)?;
-    Ok(segs
-        .into_iter()
-        .map(|s| s.text)
-        .collect::<Vec<_>>()
-        .join(" "))
 }

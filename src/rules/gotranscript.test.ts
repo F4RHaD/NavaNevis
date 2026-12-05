@@ -5,10 +5,15 @@ import {
   applyPersianNumbersAndUnits,
   applyRulesToSegments,
   computeScrubbedTimestampSeconds,
+  extractBasename,
+  findSegmentForTime,
   formatTimestamp,
+  matchCatalogModel,
   splitLongParagraphs,
   validateDocumentCompliance,
 } from './gotranscript';
+import { PERSIAN_MODEL_CATALOG } from '../data/models';
+import { sanitizePersistedSettings } from '../services/settingsStorage';
 import type { TranscriptSegment, TranscriptionOptions } from '../types/transcription';
 
 test('formatTimestamp formats HH:MM:SS reliably', () => {
@@ -24,6 +29,65 @@ test('computeScrubbedTimestampSeconds adjusts time smoothly with clamping and Sh
   assert.equal(computeScrubbedTimestampSeconds(10, 100, { maxDuration: 22 }), 22);
   assert.equal(computeScrubbedTimestampSeconds(10, 20, { shiftKey: true }), 11);
   assert.equal(computeScrubbedTimestampSeconds(10, -10, { shiftKey: true }), 9.5);
+});
+
+test('findSegmentForTime syncs audio timeline position cleanly across gaps and segments', () => {
+  const segments: TranscriptSegment[] = [
+    { id: '1', startSec: 2, endSec: 7, speaker: 'گوینده‌ی ۱', text: 'اول' },
+    { id: '2', startSec: 12, endSec: 18, speaker: 'گوینده‌ی ۲', text: 'دوم' },
+    { id: '3', startSec: 25, endSec: 32, speaker: 'گوینده‌ی ۱', text: 'سوم' },
+  ];
+  assert.equal(findSegmentForTime([], 5), null);
+  assert.equal(findSegmentForTime(segments, 0)?.id, '1');
+  assert.equal(findSegmentForTime(segments, 4.5)?.id, '1');
+  assert.equal(findSegmentForTime(segments, 9)?.id, '1');
+  assert.equal(findSegmentForTime(segments, 12)?.id, '2');
+  assert.equal(findSegmentForTime(segments, 28)?.id, '3');
+});
+
+test('matchCatalogModel identifies imported models by SHA-256 or Windows/POSIX filename', () => {
+  assert.equal(
+    extractBasename('C:\\Users\\Farhad\\Downloads\\ggml-nezamisafa-whisper-persian-v4-q8_0.bin'),
+    'ggml-nezamisafa-whisper-persian-v4-q8_0.bin',
+  );
+  const bySha = matchCatalogModel(
+    PERSIAN_MODEL_CATALOG,
+    'C:\\Downloads\\renamed-model.bin',
+    '0c0f99688eccc689931f9088dd9095106225084cdc9dc32d05650e57c43eedcd',
+  );
+  assert.equal(bySha?.id, 'nezamisafa-whisper-persian-v4-q8');
+
+  const byName = matchCatalogModel(
+    PERSIAN_MODEL_CATALOG,
+    'C:\\Users\\Farhad\\AppData\\Local\\NavaNevis\\models\\ggml-persian-v3-turbo.bin',
+  );
+  assert.equal(byName?.id, 'givia-whisper-v3-turbo-fa-f16');
+
+  const custom = matchCatalogModel(PERSIAN_MODEL_CATALOG, 'C:\\models\\my-custom-whisper.bin', 'deadbeef');
+  assert.equal(custom, null);
+});
+
+test('sanitizePersistedSettings preserves valid user choices and falls back safely', () => {
+  const valid = sanitizePersistedSettings(
+    {
+      isDark: true,
+      selectedModelId: 'nezamisafa-whisper-persian-v4-q8',
+      backend: 'vulkan',
+      options: { verbatimMode: 'full', timestampCadence: 'every_30s', applyPersianNumbers: false },
+    },
+    'givia-whisper-v3-turbo-fa-f16',
+  );
+  assert.equal(valid.isDark, true);
+  assert.equal(valid.selectedModelId, 'nezamisafa-whisper-persian-v4-q8');
+  assert.equal(valid.backend, 'vulkan');
+  assert.equal(valid.options.verbatimMode, 'full');
+  assert.equal(valid.options.timestampCadence, 'every_30s');
+  assert.equal(valid.options.applyPersianNumbers, false);
+  assert.equal(valid.options.applyPersianOrthography, true);
+
+  const corrupt = sanitizePersistedSettings({ backend: 'invalid-gpu' }, 'givia-whisper-v3-turbo-fa-f16');
+  assert.equal(corrupt.backend, 'auto');
+  assert.equal(corrupt.selectedModelId, 'givia-whisper-v3-turbo-fa-f16');
 });
 
 test('Rule 16 & 17: converts numbers < 10 to words, >= 10 to Persian digits, percentages to درصد, and keeps time/date/address intact', () => {

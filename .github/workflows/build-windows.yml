@@ -75,6 +75,19 @@ jobs:
           npm install --legacy-peer-deps
           npm install --legacy-peer-deps --no-save @tauri-apps/cli@2
 
+      - name: Bundle FFmpeg for Windows x64
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "src-tauri\resources" | Out-Null
+          $zipPath = "$env:TEMP\ffmpeg-essentials.zip"
+          $extractDir = "$env:TEMP\ffmpeg-extract"
+          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile $zipPath
+          Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+          $ffmpegExe = Get-ChildItem -Path $extractDir -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
+          if (-not $ffmpegExe) { throw "ffmpeg.exe not found in archive" }
+          Copy-Item -Path $ffmpegExe.FullName -Destination "src-tauri\resources\ffmpeg.exe" -Force
+          Get-Item "src-tauri\resources\ffmpeg.exe" | Select-Object Name, Length
+
       - name: Build NavaNevis Windows x64 (Vulkan / CPU)
         shell: pwsh
         run: |

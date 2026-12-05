@@ -1,0 +1,1 @@
+# Keeps src-tauri/resources tracked so bundle.resources works even before CI downloads ffmpeg.exe
