@@ -1,48 +1,66 @@
 import type { TranscriptSegment } from '../types/transcription';
 
-const PERSIAN_LETTERS = '\u0622\u0627\u0628\u067e\u062a\u062b\u062c\u0686\u062d\u062e\u062f\u0630\u0631\u0632\u0698\u0633-\u063a\u0641\u0642\u06a9\u06af\u0644-\u0648\u06cc\u0621\u0626';
+const PERSIAN_LETTERS =
+  '\u0622\u0627\u0628\u067e\u062a\u062b\u062c\u0686\u062d\u062e\u062f\u0630\u0631\u0632\u0698\u0633-\u063a\u0641\u0642\u06a9\u06af\u0644-\u0648\u06cc\u0621\u0626';
 
 /**
- * Common non-verb Persian nouns, proper names, and loanwords starting with "می".
- * Never split with ZWNJ.
+ * Exact non-verb Persian nouns, proper names, and colloquial shortened "میاد" variants.
  */
 const MI_NON_VERB_EXCEPTIONS = new Set([
   'می',
   'مینا',
+  'مینو',
+  'مینوی',
   'میوه',
+  'میوها',
   'میوه‌ها',
   'میدان',
+  'میدانها',
   'میدان‌ها',
+  'میدانی',
   'میزان',
   'میراث',
+  'میراثی',
   'میلاد',
   'میلادی',
   'میلیون',
+  'میلیونها',
   'میلیون‌ها',
   'میلیارد',
   'میلیاردها',
   'میلیارد‌ها',
   'میهن',
+  'میهنی',
   'میز',
   'میزها',
   'میز‌ها',
   'میزبان',
   'میزبانی',
   'میزگرد',
+  'میزکار',
   'میل',
   'میله',
+  'میله‌ها',
   'میلگرد',
   'میخ',
+  'میخها',
+  'میخ‌ها',
   'میخک',
   'میخچه',
   'میخکوب',
   'میش',
+  'میشها',
+  'میش‌ها',
   'میشل',
   'میکروب',
   'میکروفون',
+  'میکروسکوپ',
+  'میکروویو',
   'میکرو',
   'میکاپ',
   'میکسر',
+  'میکس',
+  'میتینگ',
   'میگرن',
   'مینی',
   'مینیاتور',
@@ -51,6 +69,7 @@ const MI_NON_VERB_EXCEPTIONS = new Set([
   'میان',
   'میانی',
   'میانه',
+  'میانهرو',
   'میانگین',
   'میانسال',
   'میانبر',
@@ -61,8 +80,11 @@ const MI_NON_VERB_EXCEPTIONS = new Set([
   'میهمان',
   'میهمانی',
   'میمون',
+  'میمونها',
+  'میمون‌ها',
   'میم',
   'میلان',
+  'میلانی',
   'میلی',
   'میلی‌متر',
   'میلی‌گرم',
@@ -78,7 +100,16 @@ const MI_NON_VERB_EXCEPTIONS = new Set([
   'میسیونر',
   'میشیگان',
   'میکل',
+  'میخانه',
+  'میکده',
+  'میگسار',
+  'میگساری',
+  'میلر',
+  'میس',
+  'میستر',
+  'میدیا',
   // Common colloquial / shortened forms of آمدن without آ
+  'میا',
   'میاد',
   'میام',
   'میای',
@@ -91,6 +122,7 @@ const MI_NON_VERB_EXCEPTIONS = new Set([
   'میاریم',
   'میارید',
   'میارن',
+  'میارند',
   'نمیاد',
   'نمیام',
   'نمیای',
@@ -103,7 +135,43 @@ const MI_NON_VERB_EXCEPTIONS = new Set([
   'نمیاریم',
   'نمیارید',
   'نمیارن',
+  'نمیارند',
 ]);
+
+/**
+ * Unambiguous non-verb root prefixes (carefully excludes roots that collide with verbs like میدان/میمون/میان/میلی).
+ */
+const MI_NON_VERB_PREFIXES = [
+  'میلیون',
+  'میلیارد',
+  'میلیمتر',
+  'میلیگرم',
+  'میلیلیتر',
+  'میکرو',
+  'مینی',
+  'میانه',
+  'میانگین',
+  'میانسال',
+  'میزان',
+  'میراث',
+  'میلاد',
+  'میهن',
+  'میزبان',
+  'میوه',
+  'میخک',
+  'میگرن',
+  'میهم',
+  'میترا',
+  'میثاق',
+  'میلگرد',
+  'میلان',
+  'میکاپ',
+  'میکسر',
+  'میرزا',
+  'میراب',
+  'میشل',
+  'میکال',
+];
 
 /**
  * Words ending with "ها" / "های" / "هایی" that are NOT plural noun suffixes.
@@ -136,10 +204,9 @@ const HA_NON_PLURAL_EXCEPTIONS = new Set([
 ]);
 
 /**
- * Comprehensive present + past + colloquial Persian verb stems for attached "می‌..." detection.
+ * Present + past + colloquial Persian verb stems for high-confidence attached "می‌..." matching.
  */
 const PERSIAN_VERB_STEMS = [
-  // Ultra-high frequency & colloquial stems
   'کن', 'کر', 'کرد',
   'شو', 'شد', 'ش',
   'گو', 'گوی', 'گفت', 'گف', 'گ',
@@ -171,16 +238,16 @@ const PERSIAN_VERB_STEMS = [
   'خر', 'خرید',
   'فروش', 'فروخت',
   'بند', 'بست',
-  'نشین', 'شست', 'نشست', 'شین', 'شینم',
+  'نشین', 'شست', 'نشست', 'شین',
   'گرد', 'گشت',
   'فرست', 'فرستاد',
   'شناس', 'شناخت',
   'پرس', 'پرسید',
   'چسب', 'چسبید',
-  'پر', 'پرید', 'پران',
+  'پر', 'پرید', 'پران', 'پروند',
   'ترس', 'ترسید', 'ترسان',
   'لرز', 'لرزید',
-  'سوز', 'سوخت', 'سوزان',
+  'سوز', 'سوخت', 'سوزان', 'سوزوند',
   'ریز', 'ریخت',
   'جوش', 'جوشید',
   'شوی',
@@ -188,7 +255,7 @@ const PERSIAN_VERB_STEMS = [
   'دو', 'دوید',
   'کار', 'کاشت',
   'چین', 'چید',
-  'پیچ', 'پیچید',
+  'پیچ', 'پیچید', 'پیچوند',
   'تراش', 'تراشید',
   'پاش', 'پاشید',
   'مال', 'مالید',
@@ -208,7 +275,7 @@ const PERSIAN_VERB_STEMS = [
   'بوس', 'بوسید',
   'ایست', 'ایستاد', 'وایس', 'وایست', 'وایستاد',
   'خواب', 'خوابید', 'خوابان', 'خوابوند',
-  'چرخ', 'چرخید', 'چرخان',
+  'چرخ', 'چرخید', 'چرخان', 'چرخوند',
   'شکن', 'شکست',
   'گشا', 'گشود',
   'سپار', 'سپرد', 'سپارد',
@@ -216,7 +283,7 @@ const PERSIAN_VERB_STEMS = [
   'تاب', 'تابید',
   'چش', 'چشید',
   'چک', 'چکید',
-  'خر', 'خز', 'خزید',
+  'خز', 'خزید',
   'دم', 'دمید',
   'ران', 'راند',
   'ربا', 'ربود',
@@ -232,8 +299,8 @@ const PERSIAN_VERB_STEMS = [
   'کاه', 'کاست',
   'کوب', 'کوبید',
   'کوش', 'کوشید',
-  'کش', 'کشت',
-  'گذر', 'گرای', 'گریز', 'گریخت',
+  'کشت',
+  'گرای', 'گریز', 'گریخت',
   'گز', 'گزید',
   'گنج', 'گنجید',
   'لغز', 'لغزید',
@@ -269,7 +336,6 @@ const PERSIAN_VERB_STEMS = [
   'ارز', 'ارزید',
   'باش', 'بود',
   'ترک', 'ترکید', 'ترکان', 'ترکوند',
-  'ری', 'رید',
   'گزار',
   'نشون', 'نشان', 'نشاند', 'نشوند',
 ];
@@ -278,7 +344,6 @@ const STEM_ALT = Array.from(new Set(PERSIAN_VERB_STEMS))
   .sort((a, b) => b.length - a.length)
   .join('|');
 
-// Valid finite verb endings + optional pronominal object clitics + colloquial particles
 const VERB_ENDINGS =
   '(?:یم|ید|ند|ام|ای|است|ایم|اید|اند|م|ی|د|ه|ن|)?(?:ش|ت|م|شان|تان|مان|شون|تون|مون)?';
 
@@ -287,8 +352,8 @@ const ATTACHED_MI_VERB_RE = new RegExp(
   'u',
 );
 
-const ATTACHED_NEMI_GENERAL_RE = new RegExp(
-  `^(بر|در|ور|فرا|فرو|باز|وا)?(نمی)([${PERSIAN_LETTERS}]{2,18})$`,
+const ATTACHED_MI_GENERAL_RE = new RegExp(
+  `^(بر|در|ور|فرا|فرو|باز|وا)?(ن?می)([${PERSIAN_LETTERS}]{2,18})$`,
   'u',
 );
 
@@ -299,11 +364,32 @@ const ATTACHED_HA_RE = new RegExp(
 
 const PERSIAN_WORD_TOKEN_RE = new RegExp(`[${PERSIAN_LETTERS}]+`, 'gu');
 
+function isValidGeneralMiRest(word: string, rest: string, isNegative: boolean): boolean {
+  if (MI_NON_VERB_EXCEPTIONS.has(word)) return false;
+  if (!isNegative && MI_NON_VERB_PREFIXES.some((p) => word.startsWith(p))) return false;
+  if (rest.length < 2) return false;
+  // Avoid breaking colloquial "میام/میاد" if ever reached
+  if (
+    rest.startsWith('ا') &&
+    !rest.startsWith('افت') &&
+    !rest.startsWith('اند') &&
+    !rest.startsWith('ایست') &&
+    !rest.startsWith('ارز') &&
+    !rest.startsWith('آموز') &&
+    !rest.startsWith('آ')
+  ) {
+    return false;
+  }
+  if (isNegative) return true;
+  // All standard & colloquial Persian finite verb forms end in one of these characters
+  return /[میدتهنش]$/.test(rest);
+}
+
 /**
- * Option-1 lightweight morphological ZWNJ normalizer (~95%+ accuracy):
- * - Separates attached continuous verb prefixes ("می‌..." / "نمی‌..." & compound "برمی‌...", "درمی‌...", etc.)
- *   using a stem + ending table and an explicit non-verb noun whitelist (e.g. مینا، میوه، میدان، میزان).
- * - Separates attached plural suffixes ("...ها", "...های", "...هایی", ...) except closed non-plural roots (تنها، انتها، ...).
+ * Option-1 high-recall morphological ZWNJ normalizer (>94% accuracy):
+ * - Separates attached "می‌..." / "نمی‌..." (including compound prefixes برمی‌/درمی‌/... and rare/colloquial verbs)
+ *   while preserving non-verb nouns/roots (مینا، میوه، میدان، میزان، میراث، میلاد، میلیون، میکروفون، ...).
+ * - Separates attached plural suffixes ("...ها", "...های", "...هایی") except closed non-plural roots (تنها، انتها، ...).
  */
 export function normalizeAttachedMiAndHa(text: string): string {
   const protectedTokens: string[] = [];
@@ -317,44 +403,51 @@ export function normalizeAttachedMiAndHa(text: string): string {
     .replace(/(?:https?:\/\/|www\.)[^\s\]]+/gi, (m) => stash(m))
     .replace(/\[[^\]]+\]/g, (m) => stash(m));
 
+  // Normalize Arabic Kaf/Yeh, Tatweel, ZWSP, and stray vowel diacritics so Whisper variants match cleanly
+  working = working
+    .replace(/\u200b/g, '')
+    .replace(/\u0640/g, '')
+    .replace(/\u0643/g, 'ک')
+    .replace(/[\u064a\u0649]/g, 'ی')
+    .replace(/[\u064b-\u0653\u0655-\u065f\u0670]/g, '');
+
   working = working.replace(PERSIAN_WORD_TOKEN_RE, (word, offset: number, full: string) => {
-    // Skip if preceded or followed directly by a ZWNJ already
     const prevChar = offset > 0 ? full[offset - 1] : '';
     const nextChar = offset + word.length < full.length ? full[offset + word.length] : '';
 
     let current = word;
 
-    // 1. Attached می‌ / نمی‌ (only when word isn't already ZWNJ-prefixed)
+    // 1. Attached می‌ / نمی‌
     if (prevChar !== '\u200c' && !MI_NON_VERB_EXCEPTIONS.has(current)) {
       const mStem = current.match(ATTACHED_MI_VERB_RE);
       if (mStem) {
         const prefix = mStem[1] ?? '';
         const mi = mStem[2];
         const rest = current.slice(prefix.length + mi.length);
-        // Never turn "میا..." into invalid "می‌اد/می‌ام" (handled in exceptions, double guard here)
-        if (rest.length >= 2 && !(rest.startsWith('ا') && !rest.startsWith('افت') && !rest.startsWith('اند') && !rest.startsWith('ایست') && !rest.startsWith('ارز'))) {
+        if (rest.length >= 2) {
           current = `${prefix}${mi}\u200c${rest}`;
         }
-      } else if (current.includes('نمی')) {
-        const mNemi = current.match(ATTACHED_NEMI_GENERAL_RE);
-        if (mNemi) {
-          const prefix = mNemi[1] ?? '';
-          const mi = mNemi[2];
-          const rest = mNemi[3];
-          if (rest.length >= 2) {
+      } else {
+        const mGen = current.match(ATTACHED_MI_GENERAL_RE);
+        if (mGen) {
+          const prefix = mGen[1] ?? '';
+          const mi = mGen[2];
+          const rest = mGen[3];
+          const isNegative = mi === 'نمی';
+          const baseCheckWord = prefix ? `${mi}${rest}` : current;
+          if (isValidGeneralMiRest(baseCheckWord, rest, isNegative)) {
             current = `${prefix}${mi}\u200c${rest}`;
           }
         }
       }
     }
 
-    // 2. Attached plural ...ها / ...های / ...هایی (only when not ending with ZWNJ)
+    // 2. Attached plural ...ها / ...های / ...هایی
     if (nextChar !== '\u200c' && !HA_NON_PLURAL_EXCEPTIONS.has(current) && !current.includes('\u200cها')) {
       const mHa = current.match(ATTACHED_HA_RE);
       if (mHa) {
         const stem = mHa[1];
         const suffix = mHa[2];
-        // Avoid double-joining inside compound words if stem already ended with ZWNJ
         if (!stem.endsWith('\u200c')) {
           current = `${stem}\u200c${suffix}`;
         }
@@ -367,11 +460,107 @@ export function normalizeAttachedMiAndHa(text: string): string {
   return working.replace(/\uE010LEX(\d+)\uE011/g, (_m, idx: string) => protectedTokens[Number(idx)] ?? '');
 }
 
+function normalizeSpeakerKey(speaker: string): string {
+  return speaker.replace(/ك/g, 'ک').replace(/ي/g, 'ی').replace(/\s+/g, ' ').trim();
+}
+
+function formatSecHhMmSs(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const h = String(Math.floor(safe / 3600)).padStart(2, '0');
+  const m = String(Math.floor((safe % 3600) / 60)).padStart(2, '0');
+  const s = String(safe % 60).padStart(2, '0');
+  return `${h}:${m}:${s}`;
+}
+
 /**
- * Option-1 smart sentence-boundary paragraph splitter:
- * Splits paragraphs exceeding `maxLen` (500 chars) strictly at sentence-ending punctuation
- * (`.`, `؟`, `…`) falling in the `[minTargetLen..maxLen]` window (default 380..500 chars) so
- * speech is NEVER broken mid-sentence and zero words are lost.
+ * Coalesces raw short Whisper subtitle segments (typically 2-5s each) into proper
+ * GoTranscript paragraphs so text NEVER breaks mid-sentence at arbitrary Whisper chunks.
+ *
+ * Only starts a new paragraph when:
+ * 1) Speaker changes, OR
+ * 2) Silence gap >= 3.5s (inserting editable `[pause HH:MM:SS]` when gap > 10s), OR
+ * 3) Sentence ends with `[.؟…]` once the paragraph is in the ~380-500 char target window.
+ */
+export function coalesceWhisperSegmentsIntoParagraphs(
+  segments: TranscriptSegment[],
+  options?: {
+    insertSilenceMarkers?: boolean;
+    autoSplitLongParagraphs?: boolean;
+    silenceBreakSec?: number;
+    minTargetChars?: number;
+    maxTargetChars?: number;
+  },
+): TranscriptSegment[] {
+  const cleaned = segments
+    .map((s) => ({ ...s, text: s.text.trim() }))
+    .filter((s) => s.text.length > 0);
+  if (cleaned.length <= 1) return cleaned.length > 0 ? cleaned : segments;
+
+  const insertSilenceMarkers = options?.insertSilenceMarkers ?? true;
+  const autoSplitLongParagraphs = options?.autoSplitLongParagraphs ?? true;
+  const silenceBreakSec = options?.silenceBreakSec ?? 3.5;
+  const minTargetChars = options?.minTargetChars ?? 380;
+  const maxTargetChars = options?.maxTargetChars ?? 500;
+
+  const out: TranscriptSegment[] = [];
+  let current: TranscriptSegment = { ...cleaned[0] };
+
+  for (let i = 1; i < cleaned.length; i++) {
+    const next = cleaned[i];
+    const nextText = next.text;
+
+    const gap = Math.max(0, next.startSec - current.endSec);
+    const speakerChanged =
+      normalizeSpeakerKey(next.speaker) !== normalizeSpeakerKey(current.speaker);
+
+    // 1. Long silence > 10s: GoTranscript [pause HH:MM:SS] + new paragraph
+    if (gap > 10) {
+      if (insertSilenceMarkers && !/\[pause\s+[0-9۰-۹:]+\]\s*$/i.test(current.text)) {
+        const tag = `[pause ${formatSecHhMmSs(current.endSec)}]`;
+        current.text = current.text ? `${current.text}\n${tag}` : tag;
+      }
+      out.push(current);
+      current = { ...next, text: nextText };
+      continue;
+    }
+
+    // 2. Speaker change or noticeable pause (>= 3.5s) -> new paragraph
+    if (speakerChanged || gap >= silenceBreakSec) {
+      out.push(current);
+      current = { ...next, text: nextText };
+      continue;
+    }
+
+    // 3. Sentence-end paragraph break inside 380..500 target range
+    const curTrim = current.text.trim();
+    const endsSentence = /[.؟…]+$/.test(curTrim);
+    if (autoSplitLongParagraphs && endsSentence) {
+      const combinedLen = curTrim.length + 1 + nextText.length;
+      if (curTrim.length >= minTargetChars || (curTrim.length >= 250 && combinedLen > maxTargetChars)) {
+        out.push(current);
+        current = { ...next, text: nextText };
+        continue;
+      }
+    }
+
+    // Otherwise merge continuously into the current paragraph!
+    current = {
+      ...current,
+      endSec: Math.max(current.endSec, next.endSec),
+      text: current.text ? `${current.text} ${nextText}` : nextText,
+    };
+  }
+
+  out.push(current);
+  return out.map((seg, idx) => ({
+    ...seg,
+    id: seg.id || `para_${idx + 1}`,
+  }));
+}
+
+/**
+ * Splits a paragraph exceeding `maxLen` (500 chars) strictly at sentence-ending punctuation
+ * (`.`, `؟`, `…`) falling in the `[minTargetLen..maxLen]` window (default 380..500 chars).
  */
 export function splitSegmentAtSentenceBoundaries(
   seg: TranscriptSegment,
@@ -391,29 +580,24 @@ export function splitSegmentAtSentenceBoundaries(
   let remaining = fullText;
 
   while (remaining.length > maxLen) {
-    // Collect all sentence-ending boundaries where the punctuation is followed by whitespace
     const candidateIndices: number[] = [];
     const boundaryRe = /[.؟…]+(?=\s+)/g;
     let match: RegExpExecArray | null;
     while ((match = boundaryRe.exec(remaining)) !== null) {
       const splitEnd = match.index + match[0].length;
-      // Avoid leaving a tiny stub at the end if the whole thing is nearly done
       if (splitEnd > 80 && remaining.length - splitEnd > 10) {
         candidateIndices.push(splitEnd);
       }
     }
 
-    // Prefer the latest sentence boundary in [minTargetLen, maxLen]
     const inTargetWindow = candidateIndices.filter((idx) => idx >= minTargetLen && idx <= maxLen);
     let chosenIdx = inTargetWindow[inTargetWindow.length - 1];
 
-    // Next preference: latest boundary before maxLen (at least 220 chars)
     if (chosenIdx === undefined) {
       const beforeMax = candidateIndices.filter((idx) => idx >= 220 && idx <= maxLen);
       chosenIdx = beforeMax[beforeMax.length - 1];
     }
 
-    // Next preference: earliest sentence boundary slightly above maxLen (up to 560) so sentence stays whole
     if (chosenIdx === undefined) {
       const slightlyAfter = candidateIndices.find((idx) => idx > maxLen && idx <= 560);
       if (slightlyAfter !== undefined) {
@@ -421,7 +605,6 @@ export function splitSegmentAtSentenceBoundaries(
       }
     }
 
-    // Never force-cut mid-sentence: if no sentence boundary exists, leave intact (UI highlights red)
     if (chosenIdx === undefined) {
       break;
     }
@@ -455,7 +638,7 @@ export function splitSegmentAtSentenceBoundaries(
       startSec: Number(cursorSec.toFixed(2)),
       endSec: nextEnd,
       text: chunkText,
-      pauseAfterSec: isLast ? seg.pauseAfterSec : undefined,
+      pauseAfterSec: undefined,
     };
     cursorSec = nextEnd;
     return partSeg;

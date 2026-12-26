@@ -6,9 +6,12 @@ import type {
   TranscriptionOptions,
 } from '../types/transcription';
 import {
+  coalesceWhisperSegmentsIntoParagraphs,
   normalizeAttachedMiAndHa,
   splitSegmentAtSentenceBoundaries,
 } from './persianLexicon';
+
+export { coalesceWhisperSegmentsIntoParagraphs };
 
 const PERSIAN_DIGITS = ['۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹'];
 
@@ -286,8 +289,14 @@ export function applyPersianNumbersAndUnits(
 export function applyGoTranscriptOrthography(text: string): string {
   let out = text.replace(/\r\n/g, '\n');
 
-  out = out.replace(/ك/g, 'ک').replace(/ي/g, 'ی');
-  out = out.replace(/ۀ/g, 'ه‌ی').replace(/ه[\u200c\s]*ٔ/g, 'ه‌ی');
+  out = out
+    .replace(/\u200b/g, '')
+    .replace(/\u0640/g, '')
+    .replace(/\u0643/g, 'ک')
+    .replace(/[\u064a\u0649]/g, 'ی')
+    .replace(/ۀ/g, 'ه‌ی')
+    .replace(/ه[\u200c\s]*ٔ/g, 'ه‌ی')
+    .replace(/[\u064b-\u0653\u0655-\u065f\u0670]/g, '');
 
   out = out.replace(/[!！]+/g, (match, offset: number, full: string) => {
     const prev = offset > 0 ? full[offset - 1] : '';
@@ -388,6 +397,40 @@ export function splitSegmentAtCursor(
   };
 
   return [firstSeg, secondSeg];
+}
+
+/**
+ * Merges the given segment with the immediately following segment into one paragraph.
+ */
+export function mergeSegmentWithNext(
+  segments: TranscriptSegment[],
+  segmentId: string,
+): { nextSegments: TranscriptSegment[]; mergedId: string | null } {
+  const idx = segments.findIndex((s) => s.id === segmentId);
+  if (idx < 0 || idx >= segments.length - 1) {
+    return { nextSegments: segments, mergedId: null };
+  }
+
+  const current = segments[idx];
+  const next = segments[idx + 1];
+  const left = current.text.trim();
+  const right = next.text.trim();
+  const endsWithPause = /\[pause\s+[0-9۰-۹:]+\]$/i.test(left);
+  const joiner = left && right ? (endsWithPause ? '\n' : ' ') : '';
+
+  const merged: TranscriptSegment = {
+    ...current,
+    startSec: Math.min(current.startSec, next.startSec),
+    endSec: Math.max(current.endSec, next.endSec),
+    text: `${left}${joiner}${right}`.trim(),
+    uncertainSpeaker: Boolean(current.uncertainSpeaker || next.uncertainSpeaker),
+    isLyrics: Boolean(current.isLyrics && next.isLyrics),
+    pauseAfterSec: next.pauseAfterSec,
+  };
+
+  const nextSegments = [...segments];
+  nextSegments.splice(idx, 2, merged);
+  return { nextSegments, mergedId: merged.id };
 }
 
 export function normalizeSpeakerCompareKey(speaker: string): string {

@@ -7,6 +7,7 @@ import {
   applyPersianNumbersAndUnits,
   applyRulesToSegments,
   applyTransformToTextSelection,
+  coalesceWhisperSegmentsIntoParagraphs,
   computeScrubbedTimestampSeconds,
   countWords,
   extractBasename,
@@ -15,6 +16,7 @@ import {
   isModelBinaryFilename,
   isSupportedMediaFilename,
   matchCatalogModel,
+  mergeSegmentWithNext,
   renameSpeakerInSegments,
   splitSegmentAtCursor,
   validateDocumentCompliance,
@@ -248,15 +250,25 @@ test('Rule 16 & 17: supports custom thousands separator (، / ٫ / , / custom / 
 
 test('Option-1 Lexicon: separates attached می‌/نمی‌/ها accurately while protecting مینا/میوه/میدان/تنها/انتها/میاد', () => {
   const input =
-    'هر روز صبح میروم و کارها را انجام میدهم ولی نمیدونم چرا مینا و میوه در میدان شهر تنها میمانند و در انتها برمیدارم و کتابها و درختهای آنجا میاد.';
+    'هر روز صبح میروم و میگفت و میکرد و میچرخه و میبخشید و برمیگشت و میدانم و میمونه و ميگفت و کارها را انجام میدهم ولی نمیدونم چرا مینا و میوه و میمونی در میدان شهر با میکروفون و میلیون و میگرن تنها میمانند و در انتها برمیدارم و کتابها و درختهای آنجا میاد.';
   const out = normalizeAttachedMiAndHa(input);
   assert.match(out, /می‌روم/);
+  assert.match(out, /می‌گفت/);
+  assert.match(out, /می‌کرد/);
+  assert.match(out, /می‌چرخه/);
+  assert.match(out, /می‌بخشید/);
+  assert.match(out, /برمی‌گشت/);
+  assert.match(out, /می‌دانم/);
+  assert.match(out, /می‌مونه/);
   assert.match(out, /کار‌ها/);
   assert.match(out, /می‌دهم/);
   assert.match(out, /نمی‌دونم/);
   assert.match(out, /مینا/);
   assert.match(out, /میوه/);
   assert.match(out, /میدان/);
+  assert.match(out, /میکروفون/);
+  assert.match(out, /میلیون/);
+  assert.match(out, /میگرن/);
   assert.match(out, /تنها/);
   assert.match(out, /می‌مانند/);
   assert.match(out, /انتها/);
@@ -265,11 +277,13 @@ test('Option-1 Lexicon: separates attached می‌/نمی‌/ها accurately whi
   assert.match(out, /درخت‌های/);
   assert.match(out, /میاد/);
 
-  const ortho = applyGoTranscriptOrthography('خانهٔ من! اینها و آنها می روند و درختها و مینا تنها میماند.');
+  const ortho = applyGoTranscriptOrthography('خانهٔ من! اینها و آنها می روند و میگفت و میکرد و درختها و مینا تنها میماند.');
   assert.equal(ortho.includes('!'), false);
   assert.match(ortho, /خانه‌ی من/);
   assert.match(ortho, /این‌ها و آن‌ها/);
   assert.match(ortho, /می‌روند/);
+  assert.match(ortho, /می‌گفت/);
+  assert.match(ortho, /می‌کرد/);
   assert.match(ortho, /درخت‌ها/);
   assert.match(ortho, /مینا/);
   assert.match(ortho, /تنها/);
@@ -377,4 +391,59 @@ test('exportTranscriptToDocxBlob renders bold (<w:b/> and <w:bCs/>) for speaker,
   const trailingPauseIdx = xml.indexOf('[pause 00:00:08]');
   const trailingPauseSlice = xml.slice(Math.max(0, trailingPauseIdx - 250), trailingPauseIdx);
   assert.ok(trailingPauseSlice.includes('<w:b/>') && trailingPauseSlice.includes('<w:bCs/>'));
+});
+
+test('coalesceWhisperSegmentsIntoParagraphs merges continuous chunks and only breaks on speaker/silence/sentence target', () => {
+  const rawChunks: TranscriptSegment[] = [
+    { id: 'c1', startSec: 0, endSec: 3, speaker: 'گوینده', text: 'سلام دوستان من امروز میخواهم' },
+    { id: 'c2', startSec: 3.2, endSec: 6, speaker: 'گوینده', text: 'در مورد یک موضوع بسیار مهم.' },
+    { id: 'c3', startSec: 6.5, endSec: 10, speaker: 'گوینده', text: 'صحبت کنم که خیلی کاربردی است' },
+    { id: 'c4', startSec: 10.4, endSec: 14, speaker: 'گوینده', text: 'و همه باید بدانند.' },
+    // >10s pause -> adds [pause HH:MM:SS] & new paragraph
+    { id: 'c5', startSec: 27, endSec: 31, speaker: 'گوینده', text: 'ادامه صحبت بعد از مکث طولانی.' },
+    // speaker change -> new paragraph
+    { id: 'c6', startSec: 32, endSec: 36, speaker: 'گوینده ۲', text: 'بله کاملاً موافقم.' },
+  ];
+
+  const merged = coalesceWhisperSegmentsIntoParagraphs(rawChunks, {
+    insertSilenceMarkers: true,
+    autoSplitLongParagraphs: true,
+  });
+  assert.equal(merged.length, 3);
+  assert.equal(merged[0].startSec, 0);
+  assert.equal(merged[0].endSec, 14);
+  assert.match(merged[0].text, /سلام دوستان.*در مورد یک موضوع بسیار مهم\..*کاربردی است و همه باید بدانند\.\n\[pause 00:00:14\]/);
+  assert.equal(merged[1].startSec, 27);
+  assert.equal(merged[1].text, 'ادامه صحبت بعد از مکث طولانی.');
+  assert.equal(merged[2].speaker, 'گوینده ۲');
+  assert.equal(merged[2].text, 'بله کاملاً موافقم.');
+
+  // Sentence-end break in ~380..500 window
+  const sentenceChunks: TranscriptSegment[] = Array.from({ length: 10 }, (_, idx) => ({
+    id: `s_${idx}`,
+    startSec: idx * 4,
+    endSec: idx * 4 + 3.5,
+    speaker: 'گوینده',
+    text: `این جمله شماره ${idx + 1} است که به صورت پیوسته توسط ویسپر گفته شده است و حدود شصت و چند نویسه دارد.`,
+  }));
+  const brokenCleanly = coalesceWhisperSegmentsIntoParagraphs(sentenceChunks, {
+    autoSplitLongParagraphs: true,
+  });
+  assert.ok(brokenCleanly.length >= 2);
+  assert.ok(brokenCleanly[0].text.endsWith('.'));
+  assert.ok(brokenCleanly[0].text.length >= 380 && brokenCleanly[0].text.length <= 500);
+});
+
+test('mergeSegmentWithNext joins two adjacent paragraphs cleanly', () => {
+  const segs: TranscriptSegment[] = [
+    { id: 'p1', startSec: 0, endSec: 5, speaker: 'گوینده', text: 'جمله اول', hasTimestamp: true },
+    { id: 'p2', startSec: 5.5, endSec: 11, speaker: 'گوینده', text: 'جمله دوم است.' },
+    { id: 'p3', startSec: 12, endSec: 16, speaker: 'گوینده ۲', text: 'پاسخ.' },
+  ];
+  const res = mergeSegmentWithNext(segs, 'p1');
+  assert.equal(res.mergedId, 'p1');
+  assert.equal(res.nextSegments.length, 2);
+  assert.equal(res.nextSegments[0].startSec, 0);
+  assert.equal(res.nextSegments[0].endSec, 11);
+  assert.equal(res.nextSegments[0].text, 'جمله اول جمله دوم است.');
 });

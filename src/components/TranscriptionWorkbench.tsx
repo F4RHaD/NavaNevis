@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Download,
   FileAudio,
+  GitMerge,
   Music,
   Pause,
   Play,
@@ -21,6 +22,7 @@ import {
 import {
   applyRulesToSegments,
   applyTransformToTextSelection,
+  coalesceWhisperSegmentsIntoParagraphs,
   computeScrubbedTimestampSeconds,
   countWords,
   extractBasename,
@@ -28,6 +30,7 @@ import {
   formatTimestamp,
   isModelBinaryFilename,
   isSupportedMediaFilename,
+  mergeSegmentWithNext,
   renameSpeakerInSegments,
   splitSegmentAtCursor,
   validateDocumentCompliance,
@@ -699,9 +702,13 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
         language: transcriptionLanguage,
       });
 
+      const coalesced = coalesceWhisperSegmentsIntoParagraphs(rawSegments, {
+        insertSilenceMarkers: options.insertSilenceMarkers,
+        autoSplitLongParagraphs: options.autoSplitLongParagraphs,
+      });
       const formatted = autoApplyRulesAfterTranscribe
-        ? applyRulesToSegments(rawSegments, options)
-        : rawSegments;
+        ? applyRulesToSegments(coalesced, options)
+        : coalesced;
       setSegments(formatted);
       setActiveSegId(formatted[0]?.id ?? null);
       setSyncedSegId(formatted[0]?.id ?? null);
@@ -875,6 +882,23 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
     window.setTimeout(() => {
       textareasRef.current[secondSeg.id]?.focus();
     }, 20);
+  };
+
+  const activeSegmentIndex = activeSegment
+    ? segments.findIndex((s) => s.id === activeSegment.id)
+    : -1;
+  const canMergeActiveWithNext =
+    activeSegmentIndex >= 0 && activeSegmentIndex < segments.length - 1;
+
+  const handleMergeActiveWithNextParagraph = () => {
+    if (!activeSegment || !canMergeActiveWithNext) return;
+    const { nextSegments, mergedId } = mergeSegmentWithNext(segments, activeSegment.id);
+    if (!mergedId) return;
+    pushUndoSnapshot(segments);
+    setSegments(nextSegments);
+    setActiveSegId(mergedId);
+    setSyncedSegId(mergedId);
+    setStatusMessage('بند فعال با بند بعدی ادغام شد (برای لغو از Undo استفاده کنید).');
   };
 
   const handleApplySelectionTone = (mode: 'colloquial' | 'formal') => {
@@ -1345,6 +1369,18 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
                   >
                     <Scissors className="w-3 h-3" />
                     <span>تقسیم بند در محل مکان‌نما</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={handleMergeActiveWithNextParagraph}
+                    disabled={!canMergeActiveWithNext}
+                    title="ترکیب بند انتخاب‌شده با بند بعدی به صورت یک پاراگراف پیوسته"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-indigo-300/80 dark:border-indigo-800 bg-indigo-50/80 dark:bg-indigo-950/35 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 disabled:opacity-40 disabled:pointer-events-none text-xs font-medium text-indigo-800 dark:text-indigo-200 transition-colors whitespace-nowrap"
+                  >
+                    <GitMerge className="w-3 h-3" />
+                    <span>ادغام با بند بعدی</span>
                   </button>
 
                   <button
