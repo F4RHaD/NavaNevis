@@ -2,11 +2,13 @@ import type {
   ComputeBackend,
   ModelRuntimeState,
   ModelSpec,
+  TimestampCadence,
+  TimestampPlacement,
   TranscriptSegment,
   TranscriptionOptions,
 } from '../types/transcription';
 
-export const APP_VERSION = '0.3.1';
+export const APP_VERSION = '0.4.0';
 
 export type TranscriptionLanguage = 'fa' | 'auto';
 
@@ -23,16 +25,16 @@ export interface PersistedAppSettings {
   browserInstalledModels: Record<string, ModelRuntimeState>;
 }
 
-const SETTINGS_STORAGE_KEY = 'navanevis.settings.v1';
-const DRAFT_SEGMENTS_STORAGE_KEY = 'navanevis.draft.segments.v1';
+const SETTINGS_STORAGE_KEY = 'transync.settings.v1';
+const LEGACY_SETTINGS_STORAGE_KEY = 'navanevis.settings.v1';
+const DRAFT_SEGMENTS_STORAGE_KEY = 'transync.draft.segments.v1';
+const LEGACY_DRAFT_SEGMENTS_STORAGE_KEY = 'navanevis.draft.segments.v1';
 
 export const DEFAULT_TRANSCRIPTION_OPTIONS: TranscriptionOptions = {
-  verbatimMode: 'clean',
-  toneMode: 'natural',
+  timestampPlacement: 'none',
   timestampCadence: 'speaker_change',
   applyPersianNumbers: true,
   applyPersianOrthography: true,
-  enforceMaxParagraphLength: true,
   removeExclamationMarks: true,
   insertSilenceMarkers: true,
 };
@@ -88,24 +90,37 @@ export function sanitizePersistedSettings(
       ? (obj.options as Record<string, unknown>)
       : {};
 
-  const validCadences = new Set([
+  const validPlacements = new Set<TimestampPlacement>([
     'none',
+    'start_before_speaker',
+    'start_and_end',
+  ]);
+  const validCadences = new Set<TimestampCadence>([
     'every_10s',
     'every_30s',
     'every_2m',
     'speaker_change',
   ]);
 
+  let timestampPlacement: TimestampPlacement = fallback.options.timestampPlacement;
+  if (
+    typeof rawOpts.timestampPlacement === 'string' &&
+    validPlacements.has(rawOpts.timestampPlacement as TimestampPlacement)
+  ) {
+    timestampPlacement = rawOpts.timestampPlacement as TimestampPlacement;
+  } else if (rawOpts.timestampCadence === 'none') {
+    timestampPlacement = 'none';
+  }
+
+  const timestampCadence: TimestampCadence =
+    typeof rawOpts.timestampCadence === 'string' &&
+    validCadences.has(rawOpts.timestampCadence as TimestampCadence)
+      ? (rawOpts.timestampCadence as TimestampCadence)
+      : fallback.options.timestampCadence;
+
   const options: TranscriptionOptions = {
-    verbatimMode: rawOpts.verbatimMode === 'full' ? 'full' : 'clean',
-    toneMode:
-      rawOpts.toneMode === 'colloquial' || rawOpts.toneMode === 'formal'
-        ? rawOpts.toneMode
-        : 'natural',
-    timestampCadence:
-      typeof rawOpts.timestampCadence === 'string' && validCadences.has(rawOpts.timestampCadence)
-        ? (rawOpts.timestampCadence as TranscriptionOptions['timestampCadence'])
-        : fallback.options.timestampCadence,
+    timestampPlacement,
+    timestampCadence,
     applyPersianNumbers:
       typeof rawOpts.applyPersianNumbers === 'boolean'
         ? rawOpts.applyPersianNumbers
@@ -114,10 +129,6 @@ export function sanitizePersistedSettings(
       typeof rawOpts.applyPersianOrthography === 'boolean'
         ? rawOpts.applyPersianOrthography
         : fallback.options.applyPersianOrthography,
-    enforceMaxParagraphLength:
-      typeof rawOpts.enforceMaxParagraphLength === 'boolean'
-        ? rawOpts.enforceMaxParagraphLength
-        : fallback.options.enforceMaxParagraphLength,
     removeExclamationMarks:
       typeof rawOpts.removeExclamationMarks === 'boolean'
         ? rawOpts.removeExclamationMarks
@@ -161,7 +172,9 @@ export function loadLocalSettings(defaultModelId: string): PersistedAppSettings 
     if (typeof window === 'undefined' || !window.localStorage) {
       return createDefaultSettings(defaultModelId);
     }
-    const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
+    const raw =
+      window.localStorage.getItem(SETTINGS_STORAGE_KEY) ||
+      window.localStorage.getItem(LEGACY_SETTINGS_STORAGE_KEY);
     if (!raw) return createDefaultSettings(defaultModelId);
     return sanitizePersistedSettings(JSON.parse(raw), defaultModelId);
   } catch {
@@ -182,7 +195,9 @@ export function saveLocalSettings(settings: PersistedAppSettings): void {
 export function loadDraftSegments(fallback: TranscriptSegment[]): TranscriptSegment[] {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return fallback;
-    const raw = window.localStorage.getItem(DRAFT_SEGMENTS_STORAGE_KEY);
+    const raw =
+      window.localStorage.getItem(DRAFT_SEGMENTS_STORAGE_KEY) ||
+      window.localStorage.getItem(LEGACY_DRAFT_SEGMENTS_STORAGE_KEY);
     if (!raw) return fallback;
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed) && parsed.length > 0) {

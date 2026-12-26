@@ -36,14 +36,6 @@ pub struct LiveSegment {
     pub text: String,
 }
 
-pub fn format_hms(total_sec: f64) -> String {
-    let s = total_sec.max(0.0) as u64;
-    let h = s / 3600;
-    let m = (s % 3600) / 60;
-    let sec = s % 60;
-    format!("{h:02}:{m:02}:{sec:02}")
-}
-
 pub fn detect_hardware() -> HardwareCapabilities {
     let cpu_threads = std::thread::available_parallelism()
         .map(|n| n.get())
@@ -97,7 +89,6 @@ pub fn load_whisper_context(
     match WhisperContext::new_with_params(path_str, ctx_params) {
         Ok(ctx) => Ok(ctx),
         Err(gpu_err) if matches!(backend, ComputeBackend::Auto) && want_gpu => {
-            // Gracefully fall back to CPU if GPU initialization fails in Auto mode
             let mut cpu_params = WhisperContextParameters::default();
             cpu_params.use_gpu(false);
             WhisperContext::new_with_params(path_str, cpu_params).map_err(|cpu_err| {
@@ -113,7 +104,6 @@ pub fn transcribe_pcm_with_context<F>(
     ctx: &WhisperContext,
     samples: &[f32],
     language: &str,
-    initial_prompt: Option<&str>,
     on_progress: Option<F>,
 ) -> Result<Vec<LiveSegment>, String>
 where
@@ -131,14 +121,18 @@ where
     } else {
         params.set_language(Some(language));
     }
-    if let Some(prompt) = initial_prompt {
-        let trimmed_prompt = prompt.trim();
-        if !trimmed_prompt.is_empty() {
-            params.set_initial_prompt(trimmed_prompt);
-        }
-    }
+
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(1, 8) as i32;
+    params.set_n_threads(threads);
+
+    // Prevent context drift / mid-sentence skips across 30-second decoder window boundaries
+    params.set_no_context(true);
+    params.set_split_on_word(true);
+    params.set_suppress_blank(false);
     params.set_translate(false);
-    // Disable temperature fallback per givia/whisper-large-v3-turbo-persian recommendation
     params.set_temperature_inc(0.0);
     params.set_print_special(false);
     params.set_print_progress(false);
@@ -149,8 +143,13 @@ where
         params.set_progress_callback_safe(cb);
     }
 
+    // Pad 0.75s trailing silence (16kHz) so trailing words are never clipped by chunk end
+    let mut padded_samples = Vec::with_capacity(samples.len() + 12_000);
+    padded_samples.extend_from_slice(samples);
+    padded_samples.resize(samples.len() + 12_000, 0.0f32);
+
     state
-        .full(params, samples)
+        .full(params, &padded_samples)
         .map_err(|e| format!("خطا در پردازش گفتار توسط مدل: {e}"))?;
 
     let n = state
@@ -184,7 +183,6 @@ pub fn transcribe_pcm_segments<F>(
     model_path: &Path,
     samples: &[f32],
     language: &str,
-    initial_prompt: Option<&str>,
     backend: ComputeBackend,
     on_progress: Option<F>,
 ) -> Result<Vec<LiveSegment>, String>
@@ -192,32 +190,7 @@ where
     F: FnMut(i32) + 'static,
 {
     let ctx = load_whisper_context(model_path, backend)?;
-    transcribe_pcm_with_context(&ctx, samples, language, initial_prompt, on_progress)
-}
-
-#[cfg(not(any(feature = "whisper-cpu", feature = "whisper-vulkan", feature = "whisper-cuda")))]
-pub struct WhisperContext;
-
-#[cfg(not(any(feature = "whisper-cpu", feature = "whisper-vulkan", feature = "whisper-cuda")))]
-pub fn load_whisper_context(
-    _model_path: &Path,
-    _backend: ComputeBackend,
-) -> Result<WhisperContext, String> {
-    Err("موتور whisper.cpp در این بیلد فعال نشده است. با feature `whisper-vulkan` یا `whisper-cuda` کامپایل کنید.".into())
-}
-
-#[cfg(not(any(feature = "whisper-cpu", feature = "whisper-vulkan", feature = "whisper-cuda")))]
-pub fn transcribe_pcm_with_context<F>(
-    _ctx: &WhisperContext,
-    _samples: &[f32],
-    _language: &str,
-    _initial_prompt: Option<&str>,
-    _on_progress: Option<F>,
-) -> Result<Vec<LiveSegment>, String>
-where
-    F: FnMut(i32) + 'static,
-{
-    Err("موتور whisper.cpp در این بیلد فعال نشده است.".into())
+    transcribe_pcm_with_context(&ctx, samples, language, on_progress)
 }
 
 #[cfg(not(any(feature = "whisper-cpu", feature = "whisper-vulkan", feature = "whisper-cuda")))]
@@ -225,7 +198,6 @@ pub fn transcribe_pcm_segments<F>(
     _model_path: &Path,
     _samples: &[f32],
     _language: &str,
-    _initial_prompt: Option<&str>,
     _backend: ComputeBackend,
     _on_progress: Option<F>,
 ) -> Result<Vec<LiveSegment>, String>

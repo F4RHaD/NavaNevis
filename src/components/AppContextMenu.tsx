@@ -152,7 +152,7 @@ export const AppContextMenu: React.FC = () => {
       aria-label="منوی ویرایش"
       style={{ left: menu.x, top: menu.y }}
       onClick={(e) => e.stopPropagation()}
-      className="fixed z-50 w-40 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-lg py-1 text-xs text-zinc-800 dark:text-zinc-200"
+      className="fixed z-50 w-44 rounded-xl glass-surface py-1 text-xs text-slate-800 dark:text-zinc-200"
     >
       {menu.target && menu.hasSelection && (
         <button

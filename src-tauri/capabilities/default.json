@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability for NavaNevis main window",
+  "description": "Default capability for Transync main window",
   "windows": ["main"],
   "permissions": [
     "core:default",

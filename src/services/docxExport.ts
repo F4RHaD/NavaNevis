@@ -1,21 +1,38 @@
 import { Document, Packer, Paragraph, TextRun } from 'docx';
 import { formatTimestamp } from '../rules/gotranscript';
-import type { TranscriptSegment } from '../types/transcription';
+import type { TimestampPlacement, TranscriptSegment } from '../types/transcription';
 
 /**
  * Generates a GoTranscript-compliant .docx file:
- * - Bold speaker label + colon + single space (no tabs)
- * - Bold bracketed timestamps [00:00:00], [inaudible 00:00:00], [unintelligible 00:00:00], [pause 00:00:00]
- * - Italicized works wrapped in *title* if marked
+ * - Supports text-only (`none`), start timestamp (`[00:00:00] Speaker: text`),
+ *   or start & end timestamps (`[00:00:00] Speaker: text [00:00:15]`)
+ * - All speaker labels, start/end timestamps, and time tags ([pause 00:00:00], [inaudible 00:00:00]) are Bold
+ * - Single space after speaker colon (no tabs)
  * - RTL Persian bidirectional paragraphs
  */
 export async function exportTranscriptToDocxBlob(
   segments: TranscriptSegment[],
+  timestampPlacement: TimestampPlacement = 'none',
 ): Promise<Blob> {
   const paragraphs: Paragraph[] = [];
 
   for (const seg of segments) {
     const runs: TextRun[] = [];
+
+    const showStartTs =
+      timestampPlacement === 'start_and_end' ||
+      (timestampPlacement === 'start_before_speaker' && Boolean(seg.hasTimestamp));
+
+    if (showStartTs) {
+      runs.push(
+        new TextRun({
+          text: `[${formatTimestamp(seg.startSec)}] `,
+          bold: true,
+          font: 'Vazirmatn',
+          size: 24,
+        }),
+      );
+    }
 
     // Bold speaker label + single space
     runs.push(
@@ -28,18 +45,7 @@ export async function exportTranscriptToDocxBlob(
       }),
     );
 
-    if (seg.hasTimestamp) {
-      runs.push(
-        new TextRun({
-          text: `[${formatTimestamp(seg.startSec)}] `,
-          bold: true,
-          font: 'Vazirmatn',
-          size: 24,
-        }),
-      );
-    }
-
-    // Parse inline bold time-tagged tags like [inaudible 00:00:00] or [unintelligible 00:00:00]
+    // Parse inline bold time-tagged tokens like [inaudible 00:00:00], [unintelligible 00:00:00], [pause 00:00:00]
     const tagRegex = /(\[(?:inaudible|unintelligible|pause)\s+\d{2}:\d{2}:\d{2}\]|\[\d{2}:\d{2}:\d{2}\])/gi;
     const parts = seg.text.split(tagRegex);
 
@@ -55,6 +61,17 @@ export async function exportTranscriptToDocxBlob(
           font: 'Vazirmatn',
           size: 24,
           rightToLeft: !isTimeTag,
+        }),
+      );
+    }
+
+    if (timestampPlacement === 'start_and_end') {
+      runs.push(
+        new TextRun({
+          text: ` [${formatTimestamp(seg.endSec)}]`,
+          bold: true,
+          font: 'Vazirmatn',
+          size: 24,
         }),
       );
     }

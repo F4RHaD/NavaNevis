@@ -11,7 +11,7 @@ export const PERSIAN_MODEL_CATALOG: ModelSpec[] = [
     sizeBytes: 1_620_000_000,
     sizeLabel: '1.51 GB',
     minVramGb: 2,
-    recommendedFor: 'تبدیل آنلاین (میکروفون و صدای مرورگر) و استفاده عمومی روی همه سیستم‌ها',
+    recommendedFor: 'مدل سریع و محاوره‌پسند فارسی برای استفاده عمومی روی همه سیستم‌ها',
     downloadUrl:
       'https://huggingface.co/givia/whisper-large-v3-turbo-persian/resolve/main/ggml-persian-v3-turbo.bin',
     sha256: 'verify-on-import-or-manifest',

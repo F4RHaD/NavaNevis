@@ -4,13 +4,13 @@ import {
   CheckCircle2,
   Download,
   FileAudio,
-  FileText,
   Music,
   Pause,
   Play,
   Plus,
   RotateCcw,
   RotateCw,
+  Scissors,
   Sparkles,
   Trash2,
   Undo2,
@@ -20,16 +20,16 @@ import {
 } from 'lucide-react';
 import {
   applyRulesToSegments,
-  applySpeechToneRegister,
-  buildWhisperPromptForTone,
+  applyTransformToTextSelection,
   computeScrubbedTimestampSeconds,
+  countWords,
   extractBasename,
   findSegmentForTime,
   formatTimestamp,
   isModelBinaryFilename,
   isSupportedMediaFilename,
-  renderTranscriptAsPlainText,
-  renderTranscriptAsSrt,
+  renameSpeakerInSegments,
+  splitSegmentAtCursor,
   validateDocumentCompliance,
 } from '../rules/gotranscript';
 import { exportTranscriptToDocxBlob } from '../services/docxExport';
@@ -45,22 +45,19 @@ import {
 import type {
   ComputeBackend,
   ModelSpec,
-  SpeechToneMode,
-  TimestampCadence,
+  TimestampPlacement,
   TranscriptSegment,
   TranscriptionOptions,
-  VerbatimMode,
 } from '../types/transcription';
 
 interface Props {
-  isActiveTab: boolean;
+  isSettingsOpen: boolean;
   segments: TranscriptSegment[];
   setSegments: React.Dispatch<React.SetStateAction<TranscriptSegment[]>>;
   options: TranscriptionOptions;
-  setOptions: React.Dispatch<React.SetStateAction<TranscriptionOptions>>;
   selectedModel: ModelSpec;
   isSelectedModelInstalled: boolean;
-  onGoToModels: () => void;
+  onOpenModels: () => void;
   backend: ComputeBackend;
   transcriptionLanguage: string;
   autoApplyRulesAfterTranscribe: boolean;
@@ -79,13 +76,21 @@ const QUICK_TAGS = [
   { label: 'قطع صدا', build: () => '[قطع صدا]' },
 ];
 
+interface CaretSelectionSnapshot {
+  segId: string;
+  start: number;
+  end: number;
+}
+
 interface DocumentLineProps {
   seg: TranscriptSegment;
+  timestampPlacement: TimestampPlacement;
   isActive: boolean;
   isSynced: boolean;
   isScrubbing: boolean;
   onSelectAndSyncLine: (seg: TranscriptSegment) => void;
   onTextChange: (segId: string, nextText: string) => void;
+  onCaretSync: (segId: string, el: HTMLTextAreaElement) => void;
   onTimestampPointerDown: (e: React.PointerEvent<HTMLButtonElement>, seg: TranscriptSegment) => void;
   onTimestampClick: (e: React.MouseEvent<HTMLButtonElement>, seg: TranscriptSegment) => void;
   onTimestampKeyDown: (e: React.KeyboardEvent<HTMLButtonElement>, seg: TranscriptSegment) => void;
@@ -96,11 +101,13 @@ interface DocumentLineProps {
 const DocumentLineRow = React.memo<DocumentLineProps>(
   ({
     seg,
+    timestampPlacement,
     isActive,
     isSynced,
     isScrubbing,
     onSelectAndSyncLine,
     onTextChange,
+    onCaretSync,
     onTimestampPointerDown,
     onTimestampClick,
     onTimestampKeyDown,
@@ -117,35 +124,47 @@ const DocumentLineRow = React.memo<DocumentLineProps>(
     }, [seg.text]);
 
     const isOver500 = !seg.isLyrics && seg.text.length > 500;
+    const isStartBoldExport =
+      timestampPlacement === 'start_and_end' ||
+      (timestampPlacement === 'start_before_speaker' && Boolean(seg.hasTimestamp));
 
     return (
       <div
         ref={(el) => registerRowRef(seg.id, el)}
         data-seg-id={seg.id}
         data-synced={isSynced ? 'true' : 'false'}
+        data-over-limit={isOver500 ? 'true' : 'false'}
         onClick={() => onSelectAndSyncLine(seg)}
-        className={`group px-4 py-2.5 border-r-2 transition-colors cursor-text ${
-          isSynced
-            ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-950/30'
-            : isActive
-              ? 'border-zinc-400 dark:border-zinc-500 bg-zinc-50 dark:bg-zinc-800/40'
-              : 'border-transparent hover:bg-zinc-50/70 dark:hover:bg-zinc-800/25'
+        className={`group px-4 py-3 border-r-4 transition-colors cursor-text ${
+          isOver500
+            ? 'border-red-500 bg-red-50/75 dark:bg-red-950/35'
+            : isSynced
+              ? 'border-sky-500 bg-sky-50/60 dark:bg-sky-950/30'
+              : isActive
+                ? 'border-slate-400 dark:border-zinc-500 bg-white/60 dark:bg-white/[0.04]'
+                : 'border-transparent hover:bg-white/45 dark:hover:bg-white/[0.03]'
         }`}
       >
         <div className="flex items-start gap-2.5">
-          {/* Timecode + Speaker Inline Lead */}
+          {/* Timecode + Speaker Lead */}
           <div className="flex items-center gap-2 shrink-0 pt-1 select-none">
             <button
               type="button"
               onPointerDown={(e) => onTimestampPointerDown(e, seg)}
               onClick={(e) => onTimestampClick(e, seg)}
               onKeyDown={(e) => onTimestampKeyDown(e, seg)}
-              title="کلیک: پرش و پخش از این زمان | درگ به چپ و راست: تنظیم دقیق زمان"
+              title={
+                isStartBoldExport
+                  ? 'زمان‌نمای شروع (در DOCX با قالب Bold درج می‌شود) — کلیک: پخش | درگ: تنظیم زمان'
+                  : 'زمان‌نمای همگام‌سازی صوت (در حالت «فقط متن» داخل DOCX چاپ نمی‌شود)'
+              }
               aria-label={`زمان بند ${seg.speaker}: ${formatTimestamp(seg.startSec)}`}
               className={`font-mono text-xs tabular-nums cursor-ew-resize select-none transition-colors ${
                 isScrubbing
-                  ? 'text-blue-700 dark:text-blue-300 underline'
-                  : 'text-blue-600 dark:text-blue-400 hover:underline'
+                  ? 'font-bold text-sky-700 dark:text-sky-300 underline'
+                  : isStartBoldExport
+                    ? 'font-bold text-sky-700 dark:text-sky-300 hover:underline'
+                    : 'font-normal text-slate-400 dark:text-zinc-500 hover:text-sky-600 dark:hover:text-sky-400'
               }`}
               dir="ltr"
             >
@@ -156,7 +175,7 @@ const DocumentLineRow = React.memo<DocumentLineProps>(
               className={`text-xs font-bold whitespace-nowrap ${
                 seg.uncertainSpeaker
                   ? 'text-amber-700 dark:text-amber-400'
-                  : 'text-zinc-900 dark:text-zinc-100'
+                  : 'text-slate-900 dark:text-zinc-100'
               }`}
             >
               {seg.uncertainSpeaker ? '؟' : ''}
@@ -164,29 +183,53 @@ const DocumentLineRow = React.memo<DocumentLineProps>(
             </span>
           </div>
 
-          {/* Seamless Continuous Document Input */}
+          {/* Continuous Document Textarea */}
           <div className="flex-1 min-w-0">
-            <textarea
-              ref={(el) => {
-                localTaRef.current = el;
-                registerTextareaRef(seg.id, el);
-              }}
-              rows={1}
-              value={seg.text}
-              onFocus={() => onSelectAndSyncLine(seg)}
-              onChange={(e) => onTextChange(seg.id, e.target.value)}
-              aria-label={`متن ${seg.speaker}`}
-              className="w-full resize-none overflow-hidden bg-transparent border-0 p-0 text-sm leading-7 text-zinc-900 dark:text-zinc-100 focus:outline-none"
-            />
+            <div className="flex items-end gap-2">
+              <textarea
+                ref={(el) => {
+                  localTaRef.current = el;
+                  registerTextareaRef(seg.id, el);
+                }}
+                rows={1}
+                value={seg.text}
+                onFocus={(e) => {
+                  onSelectAndSyncLine(seg);
+                  onCaretSync(seg.id, e.currentTarget);
+                }}
+                onClick={(e) => onCaretSync(seg.id, e.currentTarget)}
+                onKeyUp={(e) => onCaretSync(seg.id, e.currentTarget)}
+                onSelect={(e) => onCaretSync(seg.id, e.currentTarget)}
+                onChange={(e) => {
+                  onTextChange(seg.id, e.target.value);
+                  onCaretSync(seg.id, e.currentTarget);
+                }}
+                aria-label={`متن ${seg.speaker}`}
+                className="w-full resize-none overflow-hidden bg-transparent border-0 p-0 text-sm leading-7 text-slate-900 dark:text-zinc-100 focus:outline-none"
+              />
+
+              {timestampPlacement === 'start_and_end' && (
+                <span
+                  className="font-mono text-xs font-bold text-sky-700 dark:text-sky-300 tabular-nums shrink-0 pb-1 select-none"
+                  dir="ltr"
+                >
+                  [{formatTimestamp(seg.endSec)}]
+                </span>
+              )}
+            </div>
+
             {(isOver500 || (seg.pauseAfterSec && seg.pauseAfterSec > 10)) && (
-              <div className="flex items-center gap-3 mt-1">
+              <div className="flex flex-wrap items-center gap-3 mt-1.5">
                 {isOver500 && (
-                  <span className="font-mono text-[11px] text-red-600 dark:text-red-400 tabular-nums">
-                    {seg.text.length}/500 (نیازمند شکستن پاراگراف)
+                  <span className="font-mono text-[11px] font-semibold text-red-600 dark:text-red-400 tabular-nums">
+                    {seg.text.length}/500 نویسه ({countWords(seg.text)} واژه) — طولانی است؛ مکان‌نما را وسط متن بگذارید و «تقسیم بند» را بزنید
                   </span>
                 )}
                 {seg.pauseAfterSec && seg.pauseAfterSec > 10 && (
-                  <span className="font-mono text-xs font-bold text-zinc-600 dark:text-zinc-400" dir="ltr">
+                  <span
+                    className="font-mono text-xs font-bold text-slate-800 dark:text-zinc-200"
+                    dir="ltr"
+                  >
                     [pause {formatTimestamp(seg.endSec)}]
                   </span>
                 )}
@@ -201,14 +244,13 @@ const DocumentLineRow = React.memo<DocumentLineProps>(
 DocumentLineRow.displayName = 'DocumentLineRow';
 
 export const TranscriptionWorkbench: React.FC<Props> = ({
-  isActiveTab,
+  isSettingsOpen,
   segments,
   setSegments,
   options,
-  setOptions,
   selectedModel,
   isSelectedModelInstalled,
-  onGoToModels,
+  onOpenModels,
   backend,
   transcriptionLanguage,
   autoApplyRulesAfterTranscribe,
@@ -239,16 +281,20 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
   const [undoStack, setUndoStack] = useState<TranscriptSegment[][]>([]);
 
   const mediaRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null);
-  const docContainerRef = useRef<HTMLDivElement | null>(null);
   const rowRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const textareasRef = useRef<Record<string, HTMLTextAreaElement | null>>({});
   const suppressTimestampClickRef = useRef<string | null>(null);
   const isTypingRef = useRef(false);
+  const caretSnapshotRef = useRef<CaretSelectionSnapshot | null>(null);
 
   const complianceIssues = useMemo(() => validateDocumentCompliance(segments), [segments]);
   const uniqueSpeakers = useMemo(
     () => Array.from(new Set(segments.map((s) => s.speaker.trim()).filter(Boolean))),
     [segments],
+  );
+  const effectiveRenameFrom = useMemo(
+    () => (uniqueSpeakers.includes(renameFrom) ? renameFrom : (uniqueSpeakers[0] ?? '')),
+    [uniqueSpeakers, renameFrom],
   );
   const activeSegment = useMemo(
     () => segments.find((s) => s.id === activeSegId) ?? segments[0] ?? null,
@@ -259,12 +305,10 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
     [segments],
   );
   const timelineDuration = duration > 0 ? duration : Math.max(30, maxSegmentEndSec);
-
-  useEffect(() => {
-    if (!renameFrom && uniqueSpeakers.length > 0) {
-      setRenameFrom(uniqueSpeakers[0]);
-    }
-  }, [uniqueSpeakers, renameFrom]);
+  const overLimitCount = useMemo(
+    () => segments.filter((s) => !s.isLyrics && s.text.length > 500).length,
+    [segments],
+  );
 
   useEffect(() => {
     return () => {
@@ -280,7 +324,6 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
     }
   }, [playbackRate, mediaUrl]);
 
-  // Listen to Rust transcription progress events
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     listenTranscriptionProgress((payload) => {
@@ -293,18 +336,40 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
     };
   }, []);
 
+  const handleCaretSync = useCallback((segId: string, el: HTMLTextAreaElement) => {
+    caretSnapshotRef.current = {
+      segId,
+      start: el.selectionStart ?? 0,
+      end: el.selectionEnd ?? 0,
+    };
+  }, []);
+
+  const pushUndoSnapshot = useCallback((snapshot: TranscriptSegment[]) => {
+    setUndoStack((prev) => [...prev.slice(-14), snapshot.map((s) => ({ ...s }))]);
+  }, []);
+
+  const handleUndoLastChange = () => {
+    if (undoStack.length === 0) return;
+    const previous = undoStack[undoStack.length - 1];
+    setUndoStack((prev) => prev.slice(0, -1));
+    setSegments(previous);
+    setStatusMessage('تغییر قبلی لغو شد و متن به حالت قبل بازگشت.');
+  };
+
   const insertTagIntoActiveSegment = useCallback(
     (tagText: string) => {
       const targetId = activeSegId || segments[0]?.id;
       if (!targetId) return;
       const el = textareasRef.current[targetId];
+      const snap =
+        caretSnapshotRef.current?.segId === targetId ? caretSnapshotRef.current : null;
 
       setSegments((prev) =>
         prev.map((seg) => {
           if (seg.id !== targetId) return seg;
-          if (el && typeof el.selectionStart === 'number') {
-            const start = el.selectionStart;
-            const end = el.selectionEnd;
+          const start = el ? el.selectionStart : snap?.start ?? seg.text.length;
+          const end = el ? el.selectionEnd : snap?.end ?? seg.text.length;
+          if (typeof start === 'number' && typeof end === 'number') {
             const next = `${seg.text.slice(0, start)} ${tagText} ${seg.text.slice(end)}`
               .replace(/\s{2,}/g, ' ')
               .trim();
@@ -317,7 +382,6 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
     [activeSegId, segments, setSegments],
   );
 
-  // Global GoTranscript shortcuts: Ctrl+K -> [inaudible 00:00:00], Ctrl+L -> [unintelligible 00:00:00]
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!e.ctrlKey && !e.metaKey) return;
@@ -334,7 +398,6 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [currentTime, insertTagIntoActiveSegment]);
 
-  // Sync Audio Position -> Active Text Line & Auto-Scroll
   const syncAudioTimeToEditor = useCallback(
     (timeSec: number, shouldScroll: boolean) => {
       const matched = findSegmentForTime(segments, timeSec);
@@ -350,7 +413,6 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
     [segments, autoFollowAudio],
   );
 
-  // Explicit timeline seek + optional autoplay
   const seekMedia = useCallback(
     (seconds: number, autoplay: boolean, forceScroll = false) => {
       const safe = Math.max(0, timelineDuration > 0 ? Math.min(timelineDuration, seconds) : seconds);
@@ -366,18 +428,14 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
     [timelineDuration, syncAudioTimeToEditor],
   );
 
-  // Selecting or focusing a text line moves the audio slider cleanly to that line's start time
-  const handleSelectAndSyncLine = useCallback(
-    (seg: TranscriptSegment) => {
-      setActiveSegId(seg.id);
-      setSyncedSegId(seg.id);
-      setCurrentTime(seg.startSec);
-      if (mediaRef.current) {
-        mediaRef.current.currentTime = seg.startSec;
-      }
-    },
-    [],
-  );
+  const handleSelectAndSyncLine = useCallback((seg: TranscriptSegment) => {
+    setActiveSegId(seg.id);
+    setSyncedSegId(seg.id);
+    setCurrentTime(seg.startSec);
+    if (mediaRef.current) {
+      mediaRef.current.currentTime = seg.startSec;
+    }
+  }, []);
 
   const handleTextChange = useCallback(
     (segId: string, nextText: string) => {
@@ -401,7 +459,7 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
       setIsPlaying(false);
       setProgressInfo(null);
       setStatusMessage(
-        `فایل «${name}» بارگذاری شد. برای استخراج متن روی دکمه‌ی «شروع تبدیل گفتار به متن» کلیک کنید.`,
+        `فایل «${name}» بارگذاری شد. برای شروع روی «شروع تبدیل گفتار به متن» کلیک کنید.`,
       );
     },
     [mediaUrl, mediaIsObjectUrl],
@@ -410,9 +468,8 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
   const loadDesktopMediaRef = useRef(loadDesktopMedia);
   loadDesktopMediaRef.current = loadDesktopMedia;
 
-  // Native Tauri OS Drag & Drop listener when Workbench tab is active
   useEffect(() => {
-    if (!isTauriDesktop() || !isActiveTab) {
+    if (!isTauriDesktop() || isSettingsOpen) {
       setIsDraggingOver(false);
       return;
     }
@@ -431,11 +488,11 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
           loadDesktopMediaRef.current(firstPath, name);
         } else if (isModelBinaryFilename(name)) {
           setStatusMessage(
-            `فایل «${name}» یک فایل مدل گفتار به متن است. لطفاً آن را به تب «مدیریت و دانلود مدل‌ها» بکشید و رها کنید.`,
+            `فایل «${name}» یک مدل Whisper است. تنظیمات (⚙️) ← «مدیریت مدل‌ها» را باز کنید و آن را آنجا رها کنید.`,
           );
         } else {
           setStatusMessage(
-            `فرمت فایل «${name}» پشتیبانی نمی‌شود. لطفاً فایل صوتی یا تصویری (MP3، WAV، MP4، MKV و...) بکشید.`,
+            `فرمت فایل «${name}» پشتیبانی نمی‌شود. لطفاً فایل صوتی یا تصویری (MP3، WAV، MP4، MKV...) بکشید.`,
           );
         }
       }
@@ -445,7 +502,7 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
     return () => {
       if (unlisten) unlisten();
     };
-  }, [isActiveTab]);
+  }, [isSettingsOpen]);
 
   const handleDesktopPickMedia = async () => {
     try {
@@ -460,7 +517,7 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
   const loadBrowserFile = (file: File) => {
     if (isModelBinaryFilename(file.name)) {
       setStatusMessage(
-        `فایل «${file.name}» یک فایل مدل گفتار به متن است. لطفاً آن را در تب «مدیریت و دانلود مدل‌ها» رها کنید.`,
+        `فایل «${file.name}» یک فایل مدل است. پنجره تنظیمات (⚙️) ← «مدیریت مدل‌ها» را باز کنید و آن را آنجا اضافه کنید.`,
       );
       return;
     }
@@ -498,14 +555,14 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
   };
 
   const handleBrowserDragOver = (e: React.DragEvent<HTMLDivElement>) => {
-    if (isTauriDesktop()) return;
+    if (isTauriDesktop() || isSettingsOpen) return;
     e.preventDefault();
     e.stopPropagation();
     if (!isDraggingOver) setIsDraggingOver(true);
   };
 
   const handleBrowserDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
-    if (isTauriDesktop()) return;
+    if (isTauriDesktop() || isSettingsOpen) return;
     e.preventDefault();
     e.stopPropagation();
     const related = e.relatedTarget as Node | null;
@@ -515,7 +572,7 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
   };
 
   const handleBrowserDrop = (e: React.DragEvent<HTMLDivElement>) => {
-    if (isTauriDesktop()) return;
+    if (isTauriDesktop() || isSettingsOpen) return;
     e.preventDefault();
     e.stopPropagation();
     setIsDraggingOver(false);
@@ -537,20 +594,21 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
 
     if (!isTauriDesktop()) {
       setStatusMessage(
-        'تبدیل آفلاین گفتار به متن با مدل Whisper در نسخه نصبی دسکتاپ (Windows 11) انجام می‌شود. در محیط مرورگر می‌توانید پخش فایل، همگام‌سازی متن و خروجی استاندارد را آزمایش کنید.',
+        'تبدیل آفلاین گفتار به متن با مدل Whisper در نسخه دسکتاپ Windows 11 اجرا می‌شود.',
       );
       return;
     }
 
     if (!isSelectedModelInstalled) {
       setStatusMessage(
-        `مدل «${selectedModel.name}» هنوز نصب نشده است. لطفاً از بخش «مدیریت و دانلود مدل‌ها» آن را دانلود یا از کامپیوتر اضافه کنید.`,
+        `مدل «${selectedModel.name}» هنوز نصب نشده است. از آیکن تنظیمات (⚙️) ← «مدیریت مدل‌ها» آن را نصب کنید.`,
       );
+      onOpenModels();
       return;
     }
 
     if (!mediaPath) {
-      setStatusMessage('لطفاً فایل را مجدداً از طریق دکمه‌ی «انتخاب فایل صوتی یا تصویری» یا کشیدن روی صفحه وارد کنید.');
+      setStatusMessage('لطفاً فایل را مجدداً وارد کنید.');
       return;
     }
 
@@ -564,7 +622,6 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
         modelId: selectedModel.filename,
         backend,
         language: transcriptionLanguage,
-        initialPrompt: buildWhisperPromptForTone(options.toneMode),
       });
 
       const formatted = autoApplyRulesAfterTranscribe
@@ -574,7 +631,7 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
       setActiveSegId(formatted[0]?.id ?? null);
       setSyncedSegId(formatted[0]?.id ?? null);
       setStatusMessage(
-        `تبدیل گفتار با مدل ${selectedModel.name} با موفقیت انجام شد (${formatted.length} بند).`,
+        `تبدیل گفتار با مدل ${selectedModel.name} تکمیل شد (${formatted.length} بند).`,
       );
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : 'خطا در تبدیل گفتار به متن');
@@ -708,61 +765,117 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
     }
   };
 
-  const pushUndoSnapshot = useCallback((snapshot: TranscriptSegment[]) => {
-    setUndoStack((prev) => [...prev.slice(-14), snapshot.map((s) => ({ ...s }))]);
-  }, []);
-
-  const handleUndoLastChange = () => {
-    if (undoStack.length === 0) return;
-    const previous = undoStack[undoStack.length - 1];
-    setUndoStack((prev) => prev.slice(0, -1));
-    setSegments(previous);
-    setStatusMessage('تغییر قبلی لغو شد و متن به حالت قبل بازگشت.');
-  };
-
   const handleApplyRules = () => {
     pushUndoSnapshot(segments);
     setSegments((prev) => applyRulesToSegments(prev, options));
-    setStatusMessage(
-      'قواعد قطعی شیوه‌نامه GoTranscript (اعداد، درصد، نیم‌فاصله، زمان‌نما و پاراگراف ۵۰۰ کاراکتری) اعمال شد.',
-    );
+    setStatusMessage('قواعد قطعی شیوه‌نامه GoTranscript (اعداد، درصد، املای هی و نیم‌فاصله) اعمال شد.');
   };
 
-  const handleApplyExperimentalTone = (mode: 'colloquial' | 'formal') => {
+  const handleSplitActiveParagraphAtCursor = () => {
+    if (!activeSegment) return;
+    const el = textareasRef.current[activeSegment.id];
+    const snap =
+      caretSnapshotRef.current?.segId === activeSegment.id ? caretSnapshotRef.current : null;
+    const cursorPos = el ? el.selectionStart : snap?.start ?? Math.floor(activeSegment.text.length / 2);
+
+    const parts = splitSegmentAtCursor(activeSegment, cursorPos);
+    if (!parts) {
+      setStatusMessage('برای تقسیم بند، مکان‌نما را داخل متن (بین دو کلمه یا دو جمله) قرار دهید.');
+      return;
+    }
+
+    pushUndoSnapshot(segments);
+    const [firstSeg, secondSeg] = parts;
+    setSegments((prev) => {
+      const idx = prev.findIndex((s) => s.id === activeSegment.id);
+      if (idx < 0) return prev;
+      const next = [...prev];
+      next.splice(idx, 1, firstSeg, secondSeg);
+      return next;
+    });
+    setActiveSegId(secondSeg.id);
+    setSyncedSegId(secondSeg.id);
+    setStatusMessage('بند در محل مکان‌نما به دو پاراگراف مجزا تقسیم شد.');
+    window.setTimeout(() => {
+      textareasRef.current[secondSeg.id]?.focus();
+    }, 20);
+  };
+
+  const handleApplySelectionTone = (mode: 'colloquial' | 'formal') => {
+    const targetId = caretSnapshotRef.current?.segId ?? activeSegment?.id;
+    if (!targetId) return;
+    const targetSeg = segments.find((s) => s.id === targetId);
+    if (!targetSeg) return;
+
+    const el = textareasRef.current[targetId];
+    const snap = caretSnapshotRef.current?.segId === targetId ? caretSnapshotRef.current : null;
+    const selStart = el && typeof el.selectionStart === 'number' ? el.selectionStart : snap?.start ?? 0;
+    const selEnd = el && typeof el.selectionEnd === 'number' ? el.selectionEnd : snap?.end ?? 0;
+
+    if (selStart === selEnd) {
+      setStatusMessage('ابتدا بخش دلخواهی از متن را داخل ویرایشگر انتخاب (Select) کنید، سپس این دکمه را بزنید.');
+      return;
+    }
+
+    const res = applyTransformToTextSelection(targetSeg.text, selStart, selEnd, mode);
+    if (!res.changed) {
+      setStatusMessage('در محدوده انتخاب‌شده واژه‌ای برای تغییر وجود نداشت.');
+      return;
+    }
+
     pushUndoSnapshot(segments);
     setSegments((prev) =>
-      prev.map((seg) => ({
-        ...seg,
-        text: applySpeechToneRegister(seg.text, mode),
-      })),
+      prev.map((s) => (s.id === targetId ? { ...s, text: res.nextText } : s)),
     );
+    caretSnapshotRef.current = {
+      segId: targetId,
+      start: res.nextSelStart,
+      end: res.nextSelEnd,
+    };
     setStatusMessage(
       mode === 'colloquial'
-        ? 'تبدیل آزمایشی متن به محاوره انجام شد. در صورت نیاز با دکمه‌ی «بازگشت (Undo)» به حالت قبل برگردانید.'
-        : 'تبدیل آزمایشی متن به کتابی انجام شد. در صورت نیاز با دکمه‌ی «بازگشت (Undo)» به حالت قبل برگردانید.',
+        ? 'بخش انتخاب‌شده به محاوره تبدیل شد (برای لغو از Undo استفاده کنید).'
+        : 'بخش انتخاب‌شده به کتابی تبدیل شد (برای لغو از Undo استفاده کنید).',
     );
+    window.setTimeout(() => {
+      const updatedEl = textareasRef.current[targetId];
+      if (updatedEl) {
+        updatedEl.focus();
+        updatedEl.setSelectionRange(res.nextSelStart, res.nextSelEnd);
+      }
+    }, 10);
   };
 
   const handleGlobalSpeakerRename = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!renameFrom.trim() || !renameTo.trim()) return;
-    setSegments((prev) =>
-      prev.map((seg) =>
-        seg.speaker.trim() === renameFrom.trim() ? { ...seg, speaker: renameTo.trim() } : seg,
-      ),
+    if (!effectiveRenameFrom || !renameTo.trim()) {
+      setStatusMessage('لطفاً نام جدید گوینده را وارد کنید.');
+      return;
+    }
+    const { nextSegments, updatedCount } = renameSpeakerInSegments(
+      segments,
+      effectiveRenameFrom,
+      renameTo,
     );
-    setRenameFrom(renameTo.trim());
+    if (updatedCount === 0) {
+      setStatusMessage('بندی با این نام گوینده برای تغییر یافت نشد.');
+      return;
+    }
+    pushUndoSnapshot(segments);
+    setSegments(nextSegments);
+    const trimmedTarget = renameTo.trim();
+    setRenameFrom(trimmedTarget);
     setRenameTo('');
-    setStatusMessage(`نام گوینده در تمام بندها به «${renameTo.trim()}» تغییر یافت.`);
+    setStatusMessage(`نام گوینده در ${updatedCount} بند به «${trimmedTarget}» تغییر یافت.`);
   };
 
   const handleExportDocx = async () => {
-    const blob = await exportTranscriptToDocxBlob(segments);
+    const blob = await exportTranscriptToDocxBlob(segments, options.timestampPlacement);
     const bytes = new Uint8Array(await blob.arrayBuffer());
-    const base = mediaName ? mediaName.replace(/\.[^.]+$/, '') : 'navanevis-transcript';
+    const base = mediaName ? mediaName.replace(/\.[^.]+$/, '') : 'transync-transcript';
     const res = await saveExportFile({
       defaultName: `${base}.docx`,
-      filterName: 'سند Word استاندارد (.docx)',
+      filterName: 'سند Word استاندارد GoTranscript (.docx)',
       extensions: ['docx'],
       bytes,
       mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -770,42 +883,6 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
     if (res.saved) {
       setStatusMessage(
         res.path ? `فایل DOCX در مسیر «${res.path}» ذخیره شد.` : 'فایل DOCX ذخیره شد.',
-      );
-    }
-  };
-
-  const handleExportTxt = async () => {
-    const txt = renderTranscriptAsPlainText(segments);
-    const bytes = new TextEncoder().encode(txt);
-    const base = mediaName ? mediaName.replace(/\.[^.]+$/, '') : 'navanevis-transcript';
-    const res = await saveExportFile({
-      defaultName: `${base}.txt`,
-      filterName: 'فایل متنی (.txt)',
-      extensions: ['txt'],
-      bytes,
-      mimeType: 'text/plain;charset=utf-8',
-    });
-    if (res.saved) {
-      setStatusMessage(
-        res.path ? `فایل TXT در مسیر «${res.path}» ذخیره شد.` : 'فایل TXT ذخیره شد.',
-      );
-    }
-  };
-
-  const handleExportSrt = async () => {
-    const srt = renderTranscriptAsSrt(segments);
-    const bytes = new TextEncoder().encode(srt);
-    const base = mediaName ? mediaName.replace(/\.[^.]+$/, '') : 'navanevis-transcript';
-    const res = await saveExportFile({
-      defaultName: `${base}.srt`,
-      filterName: 'فایل زیرنویس (.srt)',
-      extensions: ['srt'],
-      bytes,
-      mimeType: 'text/plain;charset=utf-8',
-    });
-    if (res.saved) {
-      setStatusMessage(
-        res.path ? `فایل SRT در مسیر «${res.path}» ذخیره شد.` : 'فایل SRT ذخیره شد.',
       );
     }
   };
@@ -820,7 +897,7 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
       endSec: start + 5,
       speaker: refSeg?.speaker || 'گوینده‌ی ۱',
       text: '',
-      hasTimestamp: options.timestampCadence !== 'none',
+      hasTimestamp: options.timestampPlacement !== 'none',
     };
     setSegments((prev) => {
       if (afterSegId && idx >= 0) {
@@ -834,7 +911,10 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
     setSyncedSegId(newSeg.id);
   };
 
-  const totalChars = segments.reduce((acc, s) => acc + s.text.length, 0);
+  const totalWords = useMemo(
+    () => segments.reduce((acc, s) => acc + countWords(s.text), 0),
+    [segments],
+  );
 
   return (
     <div
@@ -842,55 +922,29 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
       onDragOver={handleBrowserDragOver}
       onDragLeave={handleBrowserDragLeave}
       onDrop={handleBrowserDrop}
-      className="space-y-6 relative"
+      className="space-y-5 relative"
     >
-      {/* Media Loader & Rules Control Surface */}
+      {/* Minimal Glassmorphic Media & Primary Actions Surface */}
       <section
-        className={`rounded-xl border bg-white dark:bg-zinc-900 p-5 space-y-5 transition-colors ${
-          isDraggingOver
-            ? 'border-blue-500 ring-2 ring-blue-500/25 bg-blue-50/40 dark:bg-blue-950/20'
-            : 'border-zinc-200 dark:border-zinc-800'
+        className={`rounded-2xl p-4 sm:p-5 space-y-4 transition-all glass-surface ${
+          isDraggingOver ? 'ring-2 ring-sky-500/70' : ''
         }`}
       >
-        {/* Drag & Drop Quick Strip */}
-        <div
-          data-testid="workbench-dropzone"
-          className={`rounded-lg border border-dashed px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs transition-colors ${
-            isDraggingOver
-              ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/40 text-blue-900 dark:text-blue-200'
-              : 'border-zinc-300 dark:border-zinc-700 bg-zinc-50/70 dark:bg-zinc-950/50 text-zinc-600 dark:text-zinc-300'
-          }`}
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            <Upload className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
-            <span className="truncate">
-              {isDraggingOver
-                ? 'فایل را رها کنید تا بلافاصله بارگذاری شود...'
-                : mediaName
-                  ? `فایل بارگذاری‌شده: «${mediaName}» — برای تعویض، فایل جدیدی بکشید و اینجا رها کنید.`
-                  : 'فایل صوتی یا تصویری را بکشید و در هر جای این صفحه رها کنید (MP3، WAV، M4A، MP4، MKV...)'}
-            </span>
-          </div>
-          <span className="font-mono text-[11px] text-zinc-400 shrink-0" dir="ltr">
-            Drag &amp; Drop
-          </span>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-200 dark:border-zinc-800 pb-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5">
             {isTauriDesktop() ? (
               <button
                 type="button"
                 onClick={handleDesktopPickMedia}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-700 text-zinc-900 dark:text-zinc-100 text-sm font-medium cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-slate-300/75 dark:border-white/15 bg-white/75 dark:bg-white/5 hover:bg-white dark:hover:bg-white/10 text-slate-900 dark:text-zinc-100 text-xs sm:text-sm font-medium cursor-pointer transition-colors whitespace-nowrap shrink-0"
               >
-                <FileAudio className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-                <span>انتخاب فایل صوتی یا تصویری</span>
+                <FileAudio className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                <span>انتخاب فایل صوتی یا ویدیو</span>
               </button>
             ) : (
-              <label className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-700 text-zinc-900 dark:text-zinc-100 text-sm font-medium cursor-pointer transition-colors whitespace-nowrap shrink-0">
-                <FileAudio className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-                <span>انتخاب فایل صوتی یا تصویری</span>
+              <label className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-slate-300/75 dark:border-white/15 bg-white/75 dark:bg-white/5 hover:bg-white dark:hover:bg-white/10 text-slate-900 dark:text-zinc-100 text-xs sm:text-sm font-medium cursor-pointer transition-colors whitespace-nowrap shrink-0">
+                <FileAudio className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                <span>انتخاب فایل صوتی یا ویدیو</span>
                 <input
                   type="file"
                   accept="audio/*,video/*,.mkv,.mp4,.mp3,.wav,.m4a,.ogg,.webm"
@@ -904,7 +958,7 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
               type="button"
               disabled={isTranscribing}
               onClick={handleStartTranscription}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-sm font-medium transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-xs sm:text-sm font-medium shadow-sm transition-colors whitespace-nowrap shrink-0"
             >
               <Wand2 className="w-4 h-4" />
               <span>{isTranscribing ? 'در حال تبدیل گفتار...' : 'شروع تبدیل گفتار به متن'}</span>
@@ -913,221 +967,71 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
             <button
               type="button"
               onClick={handleApplyRules}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-700 text-zinc-900 dark:text-zinc-100 text-sm font-medium transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-slate-300/75 dark:border-white/15 bg-white/70 dark:bg-white/5 hover:bg-white dark:hover:bg-white/10 text-slate-900 dark:text-zinc-100 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0"
             >
-              <Sparkles className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+              <Sparkles className="w-4 h-4 text-sky-600 dark:text-sky-400" />
               <span>اعمال قواعد شیوه‌نامه</span>
             </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={handleExportDocx}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 hover:bg-zinc-800 dark:hover:bg-zinc-200 text-sm font-medium transition-colors whitespace-nowrap shrink-0"
-            >
-              <Download className="w-4 h-4" />
-              <span>خروجی DOCX</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleExportTxt}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-700 text-sm font-medium text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors whitespace-nowrap shrink-0"
-            >
-              <FileText className="w-4 h-4" />
-              <span>TXT</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleExportSrt}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-700 text-sm font-medium text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors whitespace-nowrap shrink-0"
-            >
-              <span>SRT</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={handleExportDocx}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-900 dark:bg-zinc-100 text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-white text-xs sm:text-sm font-medium shadow-sm transition-colors whitespace-nowrap shrink-0"
+          >
+            <Download className="w-4 h-4" />
+            <span>خروجی DOCX</span>
+          </button>
         </div>
 
-        {/* Transcription Rule Options Grid */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          <div>
-            <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5">
-              سبک ترانویسی (نوع متن)
-            </label>
-            <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-zinc-100 dark:bg-zinc-800">
-              {(['clean', 'full'] as VerbatimMode[]).map((mode) => (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={() => setOptions((o) => ({ ...o, verbatimMode: mode }))}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                    options.verbatimMode === mode
-                      ? 'bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 shadow-sm'
-                      : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
-                  }`}
-                >
-                  {mode === 'clean' ? 'تروتمیز (Clean)' : 'تمام‌وکمال (Full)'}
-                </button>
-              ))}
-            </div>
-            <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1">
-              {options.verbatimMode === 'clean'
-                ? 'با اعمال قواعد شیوه‌نامه (یا پس از تبدیل)، آواهای تردید و لکنت حذف می‌شوند.'
-                : 'عین کلمات، تپق‌ها و آواهای گفتاری بدون حذف حفظ می‌شوند.'}
-            </p>
+        {/* Clean Single-Line Drop Hint */}
+        <div
+          data-testid="workbench-dropzone"
+          className={`rounded-xl border border-dashed px-4 py-2 flex items-center justify-between gap-3 text-xs transition-colors ${
+            isDraggingOver
+              ? 'border-sky-500 bg-sky-50/75 dark:bg-sky-950/40 text-sky-900 dark:text-sky-200'
+              : 'border-slate-300/70 dark:border-white/15 bg-white/40 dark:bg-white/[0.02] text-slate-600 dark:text-zinc-300'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <Upload className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+            <span className="truncate">
+              {isDraggingOver
+                ? 'فایل را رها کنید تا بارگذاری شود...'
+                : mediaName
+                  ? `فایل فعال: «${mediaName}» — برای تعویض، فایل جدیدی بکشید و رها کنید.`
+                  : 'فایل صوتی یا تصویری را بکشید و در صفحه رها کنید (MP3، WAV، M4A، MP4، MKV)'}
+            </span>
           </div>
-
-          <div>
-            <label
-              htmlFor="tone-mode-select"
-              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5"
-            >
-              لحن پیشنهادی به مدل Whisper
-            </label>
-            <select
-              id="tone-mode-select"
-              value={options.toneMode}
-              onChange={(e) =>
-                setOptions((o) => ({ ...o, toneMode: e.target.value as SpeechToneMode }))
-              }
-              className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-3 py-2 text-sm text-zinc-900 dark:text-zinc-100"
-            >
-              <option value="natural">پیش‌فرض مدل (بدون راهنما)</option>
-              <option value="colloquial">پیشنهاد محاوره‌ای به Whisper حین تبدیل</option>
-              <option value="formal">پیشنهاد رسمی / کتابی به Whisper حین تبدیل</option>
-            </select>
-            <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1">
-              فقط هنگام تبدیل صوت به مدل پیشنهاد می‌دهد؛ بدون تغییر خودکار متن.
-            </p>
-          </div>
-
-          <div>
-            <label
-              htmlFor="cadence-select"
-              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5"
-            >
-              تناوب زمان‌نما (Timestamp)
-            </label>
-            <select
-              id="cadence-select"
-              value={options.timestampCadence}
-              onChange={(e) =>
-                setOptions((o) => ({ ...o, timestampCadence: e.target.value as TimestampCadence }))
-              }
-              className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-3 py-2 text-sm text-zinc-900 dark:text-zinc-100"
-            >
-              <option value="speaker_change">موقع تغییر گوینده</option>
-              <option value="every_10s">هر ۱۰ ثانیه</option>
-              <option value="every_30s">هر ۳۰ ثانیه</option>
-              <option value="every_2m">هر ۲ دقیقه</option>
-              <option value="none">بدون زمان‌نما</option>
-            </select>
-          </div>
-
-          <div className="md:col-span-2 lg:col-span-3 flex flex-wrap items-center justify-between gap-4 pt-1">
-            <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
-              <label className="inline-flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={options.applyPersianNumbers}
-                  onChange={(e) => setOptions((o) => ({ ...o, applyPersianNumbers: e.target.checked }))}
-                  className="rounded border-zinc-300 text-blue-600"
-                />
-                <span>اعداد زیر ۱۰ حروفی و درصد</span>
-              </label>
-              <label className="inline-flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={options.applyPersianOrthography}
-                  onChange={(e) =>
-                    setOptions((o) => ({ ...o, applyPersianOrthography: e.target.checked }))
-                  }
-                  className="rounded border-zinc-300 text-blue-600"
-                />
-                <span>نیم‌فاصله و املای «هی»</span>
-              </label>
-              <label className="inline-flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={options.enforceMaxParagraphLength}
-                  onChange={(e) =>
-                    setOptions((o) => ({ ...o, enforceMaxParagraphLength: e.target.checked }))
-                  }
-                  className="rounded border-zinc-300 text-blue-600"
-                />
-                <span>شکستن پاراگراف ۵۰۰ نویسه‌ای</span>
-              </label>
-            </div>
-
-            {/* Separate Experimental Register Converter + Undo */}
-            <div className="flex flex-wrap items-center gap-2 border-t lg:border-t-0 pt-2 lg:pt-0 border-zinc-200 dark:border-zinc-800">
-              <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                تبدیل آزمایشی لحن (مجزا از شیوه‌نامه):
-              </span>
-              <button
-                type="button"
-                onClick={() => handleApplyExperimentalTone('colloquial')}
-                className="px-2.5 py-1 rounded-md border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-700 text-xs text-zinc-700 dark:text-zinc-200 transition-colors whitespace-nowrap"
-              >
-                به محاوره (تست)
-              </button>
-              <button
-                type="button"
-                onClick={() => handleApplyExperimentalTone('formal')}
-                className="px-2.5 py-1 rounded-md border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-700 text-xs text-zinc-700 dark:text-zinc-200 transition-colors whitespace-nowrap"
-              >
-                به کتابی (تست)
-              </button>
-              <button
-                type="button"
-                disabled={undoStack.length === 0}
-                onClick={handleUndoLastChange}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 hover:bg-amber-100 dark:hover:bg-amber-950/50 disabled:opacity-40 disabled:pointer-events-none text-xs font-medium text-amber-900 dark:text-amber-200 transition-colors whitespace-nowrap"
-              >
-                <Undo2 className="w-3.5 h-3.5" />
-                <span>بازگشت (Undo){undoStack.length > 0 ? ` (${undoStack.length})` : ''}</span>
-              </button>
-            </div>
-          </div>
+          {overLimitCount > 0 && (
+            <span className="text-[11px] font-medium text-red-600 dark:text-red-400 shrink-0 tabular-nums">
+              {overLimitCount} پاراگراف بالای ۵۰۰ نویسه
+            </span>
+          )}
         </div>
 
-        {/* Active Transcription Progress Bar */}
         {isTranscribing && progressInfo && (
-          <div className="rounded-lg border border-blue-200 dark:border-blue-900 bg-blue-50/70 dark:bg-blue-950/30 p-3.5 space-y-2">
-            <div className="flex items-center justify-between text-xs text-blue-900 dark:text-blue-200">
+          <div className="rounded-xl border border-sky-200/70 dark:border-sky-800/50 bg-sky-50/70 dark:bg-sky-950/30 p-3 space-y-1.5">
+            <div className="flex items-center justify-between text-xs text-sky-900 dark:text-sky-200">
               <span>{progressInfo.message}</span>
               <span className="font-mono tabular-nums">{progressInfo.percent}%</span>
             </div>
-            <div className="h-2 w-full rounded-full bg-blue-100 dark:bg-blue-900 overflow-hidden">
+            <div className="h-1.5 w-full rounded-full bg-sky-200/60 dark:bg-sky-900/50 overflow-hidden">
               <div
-                className="h-full bg-blue-600 transition-all duration-200"
+                className="h-full bg-sky-600 transition-all duration-200"
                 style={{ width: `${progressInfo.percent}%` }}
               />
             </div>
           </div>
         )}
 
-        {!isSelectedModelInstalled && mediaName && (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 dark:border-amber-900 bg-amber-50/80 dark:bg-amber-950/30 px-4 py-2.5 text-xs text-amber-900 dark:text-amber-200">
-            <span>
-              مدل «{selectedModel.name}» هنوز نصب نشده است و برای تبدیل گفتار به متن مورد نیاز است.
-            </span>
-            <button
-              type="button"
-              onClick={onGoToModels}
-              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-amber-600 hover:bg-amber-700 text-white font-medium"
-            >
-              رفتن به مدیریت مدل‌ها
-            </button>
-          </div>
-        )}
-
         {statusMessage && (
-          <div className="flex items-center justify-between gap-3 rounded-lg bg-zinc-100 dark:bg-zinc-800 px-3.5 py-2 text-xs text-zinc-700 dark:text-zinc-300">
+          <div className="flex items-center justify-between gap-3 rounded-xl glass-subtle px-3.5 py-2 text-xs text-slate-700 dark:text-zinc-200">
             <span>{statusMessage}</span>
             <button
               type="button"
               onClick={() => setStatusMessage(null)}
-              className="text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 shrink-0"
+              className="text-slate-500 hover:text-slate-900 dark:hover:text-white shrink-0"
             >
               بستن
             </button>
@@ -1135,8 +1039,8 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
         )}
       </section>
 
-      {/* Sticky Audio/Video Sync Player Bar (works with loaded media OR timeline preview) */}
-      <section className="sticky top-2 z-20 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white/95 dark:bg-zinc-900/95 backdrop-blur px-4 py-3 shadow-sm space-y-3">
+      {/* Sticky Glass Sync Player */}
+      <section className="sticky top-2 z-20 rounded-2xl glass-surface px-4 py-3 space-y-3">
         {mediaUrl && (
           isVideo ? (
             <video
@@ -1151,7 +1055,7 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
               onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
               onPlay={() => setIsPlaying(true)}
               onPause={() => setIsPlaying(false)}
-              className="w-full max-h-56 rounded-lg bg-black"
+              className="w-full max-h-56 rounded-xl bg-black"
             />
           ) : (
             <audio
@@ -1177,7 +1081,7 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
                 type="button"
                 onClick={togglePlay}
                 aria-label={isPlaying ? 'توقف پخش' : 'شروع پخش'}
-                className="inline-flex items-center justify-center w-9 h-9 rounded-lg bg-blue-600 hover:bg-blue-700 text-white shrink-0"
+                className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-sky-600 hover:bg-sky-700 text-white shrink-0"
               >
                 {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
               </button>
@@ -1186,8 +1090,7 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
                 type="button"
                 onClick={() => seekMedia(currentTime - seekStepSeconds, isPlaying, true)}
                 aria-label={`عقب‌گرد ${seekStepSeconds} ثانیه`}
-                title={`${seekStepSeconds} ثانیه قبل`}
-                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-xs text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 shrink-0"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-300/70 dark:border-white/15 text-xs text-slate-700 dark:text-zinc-300 hover:bg-white/70 dark:hover:bg-white/10 shrink-0"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 <span dir="ltr">-{seekStepSeconds}s</span>
@@ -1197,8 +1100,7 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
                 type="button"
                 onClick={() => seekMedia(currentTime + seekStepSeconds, isPlaying, true)}
                 aria-label={`جلوگرد ${seekStepSeconds} ثانیه`}
-                title={`${seekStepSeconds} ثانیه بعد`}
-                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-xs text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 shrink-0"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-300/70 dark:border-white/15 text-xs text-slate-700 dark:text-zinc-300 hover:bg-white/70 dark:hover:bg-white/10 shrink-0"
               >
                 <RotateCw className="w-3.5 h-3.5" />
                 <span dir="ltr">+{seekStepSeconds}s</span>
@@ -1206,7 +1108,7 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
             </>
           )}
 
-          <div className="flex-1 min-w-[200px] flex items-center gap-3">
+          <div className="flex-1 min-w-[200px] flex items-center">
             <input
               type="range"
               min={0}
@@ -1215,11 +1117,11 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
               value={Math.min(currentTime, timelineDuration)}
               onChange={(e) => seekMedia(Number(e.target.value), false, true)}
               aria-label="نوار زمان پخش و همگام‌سازی متن"
-              className="w-full accent-blue-600 cursor-pointer"
+              className="w-full accent-sky-600 cursor-pointer"
             />
           </div>
 
-          <div className="font-mono text-xs text-zinc-600 dark:text-zinc-400 tabular-nums shrink-0" dir="ltr">
+          <div className="font-mono text-xs text-slate-600 dark:text-zinc-400 tabular-nums shrink-0" dir="ltr">
             {formatTimestamp(currentTime)} / {formatTimestamp(timelineDuration)}
           </div>
 
@@ -1228,7 +1130,7 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
               aria-label="سرعت پخش"
               value={playbackRate}
               onChange={(e) => setPlaybackRate(Number(e.target.value))}
-              className="rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-2 py-1 text-xs text-zinc-700 dark:text-zinc-200"
+              className="rounded-xl border border-slate-300/70 dark:border-white/15 bg-white/80 dark:bg-zinc-900/80 px-2 py-1 text-xs text-slate-700 dark:text-zinc-200"
             >
               <option value={0.75}>0.75x</option>
               <option value={1}>1.0x</option>
@@ -1238,50 +1140,61 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
             </select>
           )}
 
-          <label className="inline-flex items-center gap-1.5 text-xs text-zinc-600 dark:text-zinc-300 cursor-pointer shrink-0">
+          <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-zinc-300 cursor-pointer shrink-0">
             <input
               type="checkbox"
               checked={autoFollowAudio}
               onChange={(e) => setAutoFollowAudio(e.target.checked)}
-              className="rounded border-zinc-300 text-blue-600"
+              className="rounded border-slate-300 text-sky-600"
             />
             <span>همگام‌سازی خودکار</span>
           </label>
         </div>
       </section>
 
-      {/* Main Document Editor + Review Sidebar Split */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-        {/* Continuous Text-Editor Document Workbench */}
-        <section className="xl:col-span-8 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden">
-          <div className="px-5 py-4 flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 dark:border-zinc-800">
+      {/* Main Editor + Review Tools Split */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+        <section className="xl:col-span-8 rounded-2xl glass-surface overflow-hidden">
+          <div className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/70 dark:border-white/10">
             <div>
-              <h2 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
-                ویرایشگر بازبینی انسانی
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-zinc-100">
+                سند ترانویسی GoTranscript
               </h2>
-              <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 tabular-nums">
-                {segments.length} بند · {totalChars} نویسه · میانبرها: Ctrl+K (ناگویا) و Ctrl+L (نامفهوم)
+              <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5 tabular-nums">
+                {segments.length} بند · {totalWords} واژه · Ctrl+K (ناگویا) · Ctrl+L (نامفهوم)
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => addEmptySegment()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 whitespace-nowrap"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>افزودن بند جدید</span>
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={undoStack.length === 0}
+                onClick={handleUndoLastChange}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-amber-300/80 dark:border-amber-700/60 bg-amber-50/75 dark:bg-amber-950/30 hover:bg-amber-100/80 disabled:opacity-40 disabled:pointer-events-none text-xs font-medium text-amber-900 dark:text-amber-200 transition-colors whitespace-nowrap"
+              >
+                <Undo2 className="w-3.5 h-3.5" />
+                <span>بازگشت (Undo){undoStack.length > 0 ? ` (${undoStack.length})` : ''}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => addEmptySegment()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-300/75 dark:border-white/15 bg-white/60 dark:bg-white/5 text-xs font-medium text-slate-700 dark:text-zinc-200 hover:bg-white dark:hover:bg-white/10 whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>بند جدید</span>
+              </button>
+            </div>
           </div>
 
-          {/* Quick Tags + Active Line Single-Bar Controls (keeps 1000+ lines clean & fast) */}
-          <div className="px-5 py-3 bg-zinc-50/70 dark:bg-zinc-950/50 border-b border-zinc-200 dark:border-zinc-800 space-y-2.5">
-            <div className="flex flex-wrap items-center gap-1.5">
+          {/* Tags, Paragraph Cursor Split & Selection-Only Transform Bar */}
+          <div className="px-5 py-3 bg-white/40 dark:bg-white/[0.02] border-b border-slate-200/70 dark:border-white/10 space-y-2.5">
+            <div className="flex flex-wrap items-center gap-1">
               {QUICK_TAGS.map((tag) => (
                 <button
                   key={tag.label}
                   type="button"
+                  onMouseDown={(e) => e.preventDefault()}
                   onClick={() => insertTagIntoActiveSegment(tag.build(currentTime))}
-                  className="px-2.5 py-1 rounded-md border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800/80 hover:bg-blue-50 dark:hover:bg-blue-950/40 hover:border-blue-300 dark:hover:border-blue-800 text-xs text-zinc-700 dark:text-zinc-300 transition-colors whitespace-nowrap"
+                  className="px-2 py-0.5 rounded-lg border border-slate-300/70 dark:border-white/10 bg-white/75 dark:bg-white/5 hover:bg-sky-50 dark:hover:bg-sky-950/40 hover:border-sky-300 text-[11px] text-slate-700 dark:text-zinc-300 transition-colors whitespace-nowrap"
                 >
                   {tag.label}
                 </button>
@@ -1289,11 +1202,8 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
             </div>
 
             {activeSegment && (
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-zinc-200/70 dark:border-zinc-800">
+              <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-slate-200/60 dark:border-white/10">
                 <div className="flex flex-wrap items-center gap-2.5">
-                  <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
-                    خط فعال:
-                  </span>
                   <input
                     type="text"
                     value={activeSegment.speaker}
@@ -1307,10 +1217,10 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
                       )
                     }
                     aria-label="نام گوینده خط فعال"
-                    className="w-32 rounded-md border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2 py-1 text-xs font-bold text-zinc-900 dark:text-zinc-100"
+                    className="w-32 rounded-lg border border-slate-300/80 dark:border-white/15 bg-white/80 dark:bg-zinc-900/70 px-2.5 py-1 text-xs font-bold text-slate-900 dark:text-zinc-100"
                   />
 
-                  <label className="inline-flex items-center gap-1 text-xs text-zinc-600 dark:text-zinc-400 cursor-pointer">
+                  <label className="inline-flex items-center gap-1 text-xs text-slate-600 dark:text-zinc-400 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={Boolean(activeSegment.uncertainSpeaker)}
@@ -1323,12 +1233,12 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
                           ),
                         )
                       }
-                      className="rounded border-zinc-300"
+                      className="rounded border-slate-300"
                     />
-                    <span>گوینده نامشخص (؟)</span>
+                    <span>نامشخص (؟)</span>
                   </label>
 
-                  <label className="inline-flex items-center gap-1 text-xs text-zinc-600 dark:text-zinc-400 cursor-pointer">
+                  <label className="inline-flex items-center gap-1 text-xs text-slate-600 dark:text-zinc-400 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={Boolean(activeSegment.isLyrics)}
@@ -1341,43 +1251,55 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
                           ),
                         )
                       }
-                      className="rounded border-zinc-300"
+                      className="rounded border-slate-300"
                     />
                     <Music className="w-3 h-3" />
                     <span>ترانه</span>
                   </label>
                 </div>
 
-                <div className="flex items-center gap-2.5">
-                  <span
-                    className={`font-mono text-xs tabular-nums ${
-                      !activeSegment.isLyrics && activeSegment.text.length > 500
-                        ? 'text-red-600 dark:text-red-400 font-semibold'
-                        : 'text-zinc-500 dark:text-zinc-400'
-                    }`}
-                  >
-                    {activeSegment.text.length}/500
-                  </span>
-
+                <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => addEmptySegment(activeSegment.id)}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-zinc-200 dark:border-zinc-700 text-xs text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={handleSplitActiveParagraphAtCursor}
+                    title="مکان‌نما را وسط بند قرار دهید و برای تقسیم به دو پاراگراف کلیک کنید"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-sky-300/80 dark:border-sky-800 bg-sky-50/80 dark:bg-sky-950/35 hover:bg-sky-100 dark:hover:bg-sky-900/50 text-xs font-medium text-sky-800 dark:text-sky-200 transition-colors whitespace-nowrap"
                   >
-                    <Plus className="w-3 h-3" />
-                    <span>خط جدید</span>
+                    <Scissors className="w-3 h-3" />
+                    <span>تقسیم بند در محل مکان‌نما</span>
                   </button>
 
                   <button
                     type="button"
-                    onClick={() =>
-                      setSegments((prev) => prev.filter((item) => item.id !== activeSegment.id))
-                    }
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => handleApplySelectionTone('colloquial')}
+                    title="فقط روی بخش انتخاب‌شده (هایلایت‌شده) اعمال می‌شود"
+                    className="px-2 py-1 rounded-lg border border-slate-300/80 dark:border-white/15 bg-white/75 dark:bg-white/5 hover:bg-white dark:hover:bg-white/10 text-xs text-slate-700 dark:text-zinc-200 whitespace-nowrap"
+                  >
+                    انتخاب ← محاوره
+                  </button>
+
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => handleApplySelectionTone('formal')}
+                    title="فقط روی بخش انتخاب‌شده (هایلایت‌شده) اعمال می‌شود"
+                    className="px-2 py-1 rounded-lg border border-slate-300/80 dark:border-white/15 bg-white/75 dark:bg-white/5 hover:bg-white dark:hover:bg-white/10 text-xs text-slate-700 dark:text-zinc-200 whitespace-nowrap"
+                  >
+                    انتخاب ← کتابی
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      pushUndoSnapshot(segments);
+                      setSegments((prev) => prev.filter((item) => item.id !== activeSegment.id));
+                    }}
                     aria-label={`حذف بند ${activeSegment.speaker}`}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs text-zinc-500 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs text-slate-500 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50/75 dark:hover:bg-red-950/30"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
-                    <span>حذف</span>
                   </button>
                 </div>
               </div>
@@ -1387,38 +1309,39 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
           {/* Continuous Scrollable Document Sheet */}
           {segments.length === 0 ? (
             <div className="py-14 text-center space-y-3 px-6">
-              <p className="text-sm text-zinc-600 dark:text-zinc-400">
-                هنوز متنی در میز کار وجود ندارد. یک فایل انتخاب کنید یا بند جدید اضافه کنید.
+              <p className="text-sm text-slate-600 dark:text-zinc-400">
+                هنوز متنی در میز کار وجود ندارد. یک فایل بکشید یا بند جدید اضافه کنید.
               </p>
               <button
                 type="button"
                 onClick={() => addEmptySegment()}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-sky-600 text-white text-sm font-medium"
               >
                 <Plus className="w-4 h-4" />
-                <span>شروع نگارش دستی</span>
+                <span>افزودن بند جدید</span>
               </button>
             </div>
           ) : (
             <div
-              ref={docContainerRef}
               onFocusCapture={() => {
                 isTypingRef.current = true;
               }}
               onBlurCapture={() => {
                 isTypingRef.current = false;
               }}
-              className="max-h-[66vh] overflow-y-auto divide-y divide-zinc-100 dark:divide-zinc-800/70 bg-white dark:bg-zinc-950/30"
+              className="max-h-[65vh] overflow-y-auto divide-y divide-slate-200/50 dark:divide-white/10"
             >
               {segments.map((seg) => (
                 <DocumentLineRow
                   key={seg.id}
                   seg={seg}
+                  timestampPlacement={options.timestampPlacement}
                   isActive={activeSegId === seg.id}
                   isSynced={syncedSegId === seg.id}
                   isScrubbing={scrubbingSegId === seg.id}
                   onSelectAndSyncLine={handleSelectAndSyncLine}
                   onTextChange={handleTextChange}
+                  onCaretSync={handleCaretSync}
                   onTimestampPointerDown={handleTimestampPointerDown}
                   onTimestampClick={handleTimestampClick}
                   onTimestampKeyDown={handleTimestampKeyDown}
@@ -1430,26 +1353,25 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
           )}
         </section>
 
-        {/* Compliance & Speaker Tools Column */}
+        {/* Speaker Batch Rename & Compliance Checker */}
         <aside className="xl:col-span-4 space-y-5">
-          {/* Speaker Batch Renamer */}
-          <section className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 space-y-3">
+          <section className="rounded-2xl glass-surface p-5 space-y-3">
             <div className="flex items-center gap-2">
-              <Users className="w-4 h-4 text-zinc-500" />
-              <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+              <Users className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-zinc-100">
                 تغییر گروهی نام گوینده
               </h3>
             </div>
             <form onSubmit={handleGlobalSpeakerRename} className="space-y-2.5">
               <div>
-                <label htmlFor="rename-from" className="block text-xs text-zinc-500 mb-1">
+                <label htmlFor="rename-from" className="block text-xs text-slate-500 dark:text-zinc-400 mb-1">
                   گوینده فعلی
                 </label>
                 <select
                   id="rename-from"
-                  value={renameFrom}
+                  value={effectiveRenameFrom}
                   onChange={(e) => setRenameFrom(e.target.value)}
-                  className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 px-3 py-2 text-xs text-zinc-900 dark:text-zinc-100"
+                  className="w-full rounded-xl border border-slate-300/80 dark:border-white/15 bg-white/80 dark:bg-zinc-900/75 px-3 py-2 text-xs text-slate-900 dark:text-zinc-100"
                 >
                   {uniqueSpeakers.map((sp) => (
                     <option key={sp} value={sp}>
@@ -1459,42 +1381,41 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
                 </select>
               </div>
               <div>
-                <label htmlFor="rename-to" className="block text-xs text-zinc-500 mb-1">
-                  نام یا نقش جدید (مثلاً شاهین یا مصاحبه‌شونده)
+                <label htmlFor="rename-to" className="block text-xs text-slate-500 dark:text-zinc-400 mb-1">
+                  نام یا نقش جدید
                 </label>
                 <input
                   id="rename-to"
                   type="text"
                   value={renameTo}
                   onChange={(e) => setRenameTo(e.target.value)}
-                  placeholder="نام جدید..."
-                  className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-3 py-2 text-xs text-zinc-900 dark:text-zinc-100"
+                  placeholder="مثلاً شاهین یا مصاحبه‌شونده..."
+                  className="w-full rounded-xl border border-slate-300/80 dark:border-white/15 bg-white/80 dark:bg-zinc-900/75 px-3 py-2 text-xs text-slate-900 dark:text-zinc-100"
                 />
               </div>
               <button
                 type="submit"
-                className="w-full py-2 px-3 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-xs font-medium hover:bg-zinc-800 dark:hover:bg-zinc-200 transition-colors"
+                className="w-full py-2 px-3 rounded-xl bg-slate-900 dark:bg-zinc-100 text-white dark:text-slate-900 text-xs font-medium hover:bg-slate-800 dark:hover:bg-white transition-colors"
               >
                 اعمال در تمام بندها
               </button>
             </form>
           </section>
 
-          {/* Compliance Checker */}
-          <section className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 space-y-3">
+          <section className="rounded-2xl glass-surface p-5 space-y-3">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                بررسی انطباق با شیوه‌نامه
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-zinc-100">
+                انطباق با شیوه‌نامه GoTranscript
               </h3>
-              <span className="font-mono text-xs text-zinc-500 tabular-nums">
+              <span className="font-mono text-xs text-slate-500 dark:text-zinc-400 tabular-nums">
                 {complianceIssues.length} مورد
               </span>
             </div>
 
             {complianceIssues.length === 0 ? (
-              <div className="flex items-center gap-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 px-3 py-2.5 text-xs text-emerald-800 dark:text-emerald-300">
+              <div className="flex items-center gap-2 rounded-xl bg-emerald-50/75 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-900/60 px-3 py-2.5 text-xs text-emerald-800 dark:text-emerald-300">
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span>تمام قواعد قطعی شیوه‌نامه در متن رعایت شده است.</span>
+                <span>قواعد قطعی شیوه‌نامه در متن رعایت شده است.</span>
               </div>
             ) : (
               <ul className="space-y-2 max-h-80 overflow-y-auto">
@@ -1511,9 +1432,19 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
                         });
                         textareasRef.current[issue.segmentId]?.focus();
                       }}
-                      className="w-full text-right rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/20 px-3 py-2 text-xs text-amber-900 dark:text-amber-200 hover:bg-amber-100/70 dark:hover:bg-amber-950/40 transition-colors flex items-start gap-2"
+                      className={`w-full text-right rounded-xl border px-3 py-2 text-xs transition-colors flex items-start gap-2 ${
+                        issue.ruleCode === 'RULE_2_PARAGRAPH_LENGTH'
+                          ? 'border-red-300/80 dark:border-red-900/70 bg-red-50/75 dark:bg-red-950/30 text-red-900 dark:text-red-200 hover:bg-red-100/80'
+                          : 'border-amber-200/80 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/25 text-amber-900 dark:text-amber-200 hover:bg-amber-100/70'
+                      }`}
                     >
-                      <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                      <AlertTriangle
+                        className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${
+                          issue.ruleCode === 'RULE_2_PARAGRAPH_LENGTH'
+                            ? 'text-red-600 dark:text-red-400'
+                            : 'text-amber-600 dark:text-amber-400'
+                        }`}
+                      />
                       <span>{issue.message}</span>
                     </button>
                   </li>

@@ -1,18 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Cpu,
-  Download,
-  FileAudio,
-  Moon,
-  Radio,
-  Sun,
-} from 'lucide-react';
+import { Moon, Settings, Sun } from 'lucide-react';
 import { PERSIAN_MODEL_CATALOG } from './data/models';
 import { SAMPLE_TRANSCRIPT_SEGMENTS } from './data/sampleSession';
 import { AppContextMenu } from './components/AppContextMenu';
-import { LiveCaptureView } from './components/LiveCaptureView';
-import { ModelManagerView } from './components/ModelManagerView';
-import { SettingsAndGuideView } from './components/SettingsAndGuideView';
+import { SettingsModal, type SettingsModalSection } from './components/SettingsModal';
 import { TranscriptionWorkbench } from './components/TranscriptionWorkbench';
 import {
   getHardwareCapabilities,
@@ -41,8 +32,6 @@ import type {
   TranscriptionOptions,
 } from './types/transcription';
 
-type ActiveTab = 'workbench' | 'live' | 'models' | 'settings';
-
 export function resolveModelRuntimeState(
   model: ModelSpec,
   runtimeMap: Record<string, ModelRuntimeState>,
@@ -57,7 +46,6 @@ export default function App() {
   }
   const initialSettings = initialSettingsRef.current;
 
-  const [activeTab, setActiveTab] = useState<ActiveTab>('workbench');
   const [isDark, setIsDark] = useState<boolean>(initialSettings.isDark);
   const [segments, setSegments] = useState<TranscriptSegment[]>(() =>
     loadDraftSegments(SAMPLE_TRANSCRIPT_SEGMENTS),
@@ -88,6 +76,9 @@ export default function App() {
   );
   const [hasLoadedDiskSettings, setHasLoadedDiskSettings] = useState(false);
 
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsModalSection>('general');
+
   const allModels = useMemo(
     () => [...PERSIAN_MODEL_CATALOG, ...customModels],
     [customModels],
@@ -109,7 +100,6 @@ export default function App() {
     document.documentElement.classList.toggle('dark', isDark);
   }, [isDark]);
 
-  // Hydrate persisted settings from Tauri disk JSON (survives WebView cache resets)
   useEffect(() => {
     let active = true;
     (async () => {
@@ -140,7 +130,6 @@ export default function App() {
     };
   }, []);
 
-  // Persist settings immediately to localStorage and Tauri disk file
   useEffect(() => {
     const browserInstalledModels: Record<string, ModelRuntimeState> = {};
     if (!isTauriDesktop()) {
@@ -180,7 +169,6 @@ export default function App() {
     hasLoadedDiskSettings,
   ]);
 
-  // Autosave working transcript draft
   useEffect(() => {
     saveDraftSegments(segments);
   }, [segments]);
@@ -266,7 +254,6 @@ export default function App() {
     };
   }, []);
 
-  // Prevent accidental browser/webview navigation if a file is dropped outside a specific dropzone
   useEffect(() => {
     const preventFileDropNav = (e: DragEvent) => {
       e.preventDefault();
@@ -279,178 +266,131 @@ export default function App() {
     };
   }, []);
 
-  const navItems: Array<{ id: ActiveTab; label: string; icon: typeof FileAudio }> = [
-    { id: 'workbench', label: 'میز کار ترانویسی', icon: FileAudio },
-    { id: 'live', label: 'ضبط آنلاین و ویندوز', icon: Radio },
-    { id: 'models', label: 'مدیریت و دانلود مدل‌ها', icon: Download },
-    { id: 'settings', label: 'تنظیمات و شیوه‌نامه', icon: Cpu },
-  ];
+  const openModalAt = (section: SettingsModalSection) => {
+    setSettingsSection(section);
+    setSettingsOpen(true);
+  };
 
   return (
-    <div className="min-h-screen flex flex-col lg:flex-row bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100">
+    <div className="min-h-screen transync-canvas flex flex-col text-slate-900 dark:text-zinc-100">
       <AppContextMenu />
 
-      {/* Sidebar Navigation */}
-      <aside className="w-full lg:w-72 shrink-0 border-b lg:border-b-0 lg:border-l border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-4 flex flex-col justify-between gap-4">
-        <div className="space-y-6">
-          <div className="px-2 pt-1 flex items-center justify-between">
-            <span className="text-lg font-bold tracking-tight text-zinc-900 dark:text-zinc-100">
-              نوانویس
+      {/* Clean Minimal Single-Row Top Header */}
+      <header className="sticky top-0 z-30 border-b border-white/60 dark:border-white/10 bg-white/60 dark:bg-zinc-950/60 backdrop-blur-2xl">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <h1 className="text-lg font-bold tracking-tight text-slate-900 dark:text-white" dir="ltr">
+              Transync
+            </h1>
+            <span className="text-xs text-slate-500 dark:text-zinc-400 hidden sm:inline">
+              ویرایشگر تخصصی GoTranscript فارسی
             </span>
-            <span className="font-mono text-[11px] text-zinc-400" dir="ltr">
+            <span className="font-mono text-[11px] text-slate-400 dark:text-zinc-500" dir="ltr">
               v{APP_VERSION}
             </span>
           </div>
 
-          <nav aria-label="ناوبری اصلی" className="flex lg:flex-col gap-1 overflow-x-auto">
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              const isActive = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setActiveTab(item.id)}
-                  className={`flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap shrink-0 text-right ${
-                    isActive
-                      ? 'bg-blue-600 text-white'
-                      : 'text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800'
-                  }`}
-                >
-                  <Icon className="w-4 h-4 shrink-0" />
-                  <span>{item.label}</span>
-                </button>
-              );
-            })}
-          </nav>
-        </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => openModalAt('models')}
+              className="hidden sm:inline-flex items-center gap-2 px-3 py-1.5 rounded-xl glass-subtle text-xs text-slate-700 dark:text-zinc-200 hover:bg-white/80 dark:hover:bg-white/10 transition-colors"
+              title="مدیریت و انتخاب مدل گفتار به متن"
+            >
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  isSelectedModelInstalled ? 'bg-emerald-500' : 'bg-amber-500'
+                }`}
+              />
+              <span className="truncate max-w-64 font-mono text-[11px]" dir="ltr">
+                {selectedModel.name}
+              </span>
+            </button>
 
-        <div className="hidden lg:block border-t border-zinc-200 dark:border-zinc-800 pt-4 px-2 space-y-1.5 text-xs text-zinc-500 dark:text-zinc-400">
-          <div className="truncate font-medium text-zinc-700 dark:text-zinc-300" dir="ltr">
-            {selectedModel.name}
-          </div>
-          <div className="flex items-center justify-between gap-2">
-            <span>{isSelectedModelInstalled ? 'مدل آماده استفاده' : 'مدل هنوز نصب نشده'}</span>
-            {!isSelectedModelInstalled && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('models')}
-                className="text-blue-600 dark:text-blue-400 hover:underline font-medium"
-              >
-                نصب / افزودن
-              </button>
-            )}
-          </div>
-          <div>هدف: Windows 11 x64 · آفلاین</div>
-        </div>
-      </aside>
-
-      {/* Main Content Area */}
-      <div className="flex-1 min-w-0 flex flex-col">
-        {/* Clean Single-Row Top Header */}
-        <header className="h-16 px-6 border-b border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 flex items-center justify-between gap-8">
-          <div className="text-sm font-medium text-zinc-600 dark:text-zinc-300 whitespace-nowrap truncate">
-            {navItems.find((n) => n.id === activeTab)?.label}
-          </div>
-
-          <div className="flex items-center gap-3 shrink-0">
             <button
               type="button"
               onClick={() => setIsDark((d) => !d)}
               aria-label={isDark ? 'تغییر به پوسته روشن' : 'تغییر به پوسته تاریک'}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-xs font-medium text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 whitespace-nowrap shrink-0"
+              className="w-9 h-9 rounded-xl glass-subtle inline-flex items-center justify-center text-slate-700 dark:text-zinc-200 hover:bg-white/80 dark:hover:bg-white/10 transition-colors"
             >
               {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-              <span>{isDark ? 'حالت روشن' : 'حالت تاریک'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openModalAt('general')}
+              aria-label="تنظیمات و مدیریت مدل‌ها"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl glass-subtle text-xs font-medium text-slate-800 dark:text-zinc-100 hover:bg-white/80 dark:hover:bg-white/10 transition-colors whitespace-nowrap"
+            >
+              <Settings className="w-4 h-4" />
+              <span>تنظیمات</span>
             </button>
           </div>
-        </header>
+        </div>
+      </header>
 
-        <main className="flex-1 p-6 max-w-7xl w-full mx-auto">
-          {/* Keep workbench and live capture mounted so switching tabs never loses selected file or live recording */}
-          <div className={activeTab === 'workbench' ? 'block' : 'hidden'}>
-            <TranscriptionWorkbench
-              isActiveTab={activeTab === 'workbench'}
-              segments={segments}
-              setSegments={setSegments}
-              options={options}
-              setOptions={setOptions}
-              selectedModel={selectedModel}
-              isSelectedModelInstalled={isSelectedModelInstalled}
-              onGoToModels={() => setActiveTab('models')}
-              backend={backend}
-              transcriptionLanguage={transcriptionLanguage}
-              autoApplyRulesAfterTranscribe={autoApplyRulesAfterTranscribe}
-              seekStepSeconds={seekStepSeconds}
-            />
-          </div>
+      {/* Single Focused Workspace — Never Resets or Loses Media */}
+      <main className="flex-1 px-4 sm:px-6 py-5 max-w-7xl w-full mx-auto">
+        <TranscriptionWorkbench
+          isSettingsOpen={settingsOpen}
+          segments={segments}
+          setSegments={setSegments}
+          options={options}
+          selectedModel={selectedModel}
+          isSelectedModelInstalled={isSelectedModelInstalled}
+          onOpenModels={() => openModalAt('models')}
+          backend={backend}
+          transcriptionLanguage={transcriptionLanguage}
+          autoApplyRulesAfterTranscribe={autoApplyRulesAfterTranscribe}
+          seekStepSeconds={seekStepSeconds}
+        />
+      </main>
 
-          <div className={activeTab === 'live' ? 'block' : 'hidden'}>
-            <LiveCaptureView
-              selectedModel={selectedModel}
-              isSelectedModelInstalled={isSelectedModelInstalled}
-              onGoToModels={() => setActiveTab('models')}
-              backend={backend}
-              transcriptionLanguage={transcriptionLanguage}
-              toneMode={options.toneMode}
-              onSendToWorkbench={(captured) => {
-                setSegments((prev) => [...prev, ...captured]);
-                setActiveTab('workbench');
-              }}
-            />
-          </div>
-
-          {activeTab === 'models' && (
-            <ModelManagerView
-              isActiveTab={activeTab === 'models'}
-              catalog={allModels}
-              selectedModelId={selectedModel.id}
-              downloadConnections={downloadConnections}
-              runtimeMap={runtimeMap}
-              setRuntimeMap={setRuntimeMap}
-              onSelectModel={(model) => setSelectedModelId(model.id)}
-              onRegisterCustomModel={(customSpec) => {
-                setCustomModels((prev) => {
-                  if (
-                    prev.some(
-                      (m) =>
-                        m.id === customSpec.id ||
-                        m.filename.toLowerCase() === customSpec.filename.toLowerCase(),
-                    )
-                  ) {
-                    return prev;
-                  }
-                  return [...prev, customSpec];
-                });
-              }}
-              onRemoveCustomModel={(modelId) => {
-                setCustomModels((prev) => prev.filter((m) => m.id !== modelId));
-                if (selectedModelId === modelId) {
-                  setSelectedModelId(PERSIAN_MODEL_CATALOG[0].id);
-                }
-              }}
-              onRefreshInstalled={refreshInstalledModels}
-            />
-          )}
-
-          {activeTab === 'settings' && (
-            <SettingsAndGuideView
-              hardware={hardware}
-              backend={backend}
-              setBackend={setBackend}
-              downloadConnections={downloadConnections}
-              setDownloadConnections={setDownloadConnections}
-              transcriptionLanguage={transcriptionLanguage}
-              setTranscriptionLanguage={setTranscriptionLanguage}
-              autoApplyRulesAfterTranscribe={autoApplyRulesAfterTranscribe}
-              setAutoApplyRulesAfterTranscribe={setAutoApplyRulesAfterTranscribe}
-              seekStepSeconds={seekStepSeconds}
-              setSeekStepSeconds={setSeekStepSeconds}
-              onResetDraft={() => setSegments(SAMPLE_TRANSCRIPT_SEGMENTS)}
-            />
-          )}
-        </main>
-      </div>
+      <SettingsModal
+        isOpen={settingsOpen}
+        initialSection={settingsSection}
+        onClose={() => setSettingsOpen(false)}
+        options={options}
+        setOptions={setOptions}
+        hardware={hardware}
+        backend={backend}
+        setBackend={setBackend}
+        downloadConnections={downloadConnections}
+        setDownloadConnections={setDownloadConnections}
+        transcriptionLanguage={transcriptionLanguage}
+        setTranscriptionLanguage={setTranscriptionLanguage}
+        autoApplyRulesAfterTranscribe={autoApplyRulesAfterTranscribe}
+        setAutoApplyRulesAfterTranscribe={setAutoApplyRulesAfterTranscribe}
+        seekStepSeconds={seekStepSeconds}
+        setSeekStepSeconds={setSeekStepSeconds}
+        onResetDraft={() => setSegments(SAMPLE_TRANSCRIPT_SEGMENTS)}
+        catalog={allModels}
+        selectedModelId={selectedModel.id}
+        runtimeMap={runtimeMap}
+        setRuntimeMap={setRuntimeMap}
+        onSelectModel={(model) => setSelectedModelId(model.id)}
+        onRegisterCustomModel={(customSpec) => {
+          setCustomModels((prev) => {
+            if (
+              prev.some(
+                (m) =>
+                  m.id === customSpec.id ||
+                  m.filename.toLowerCase() === customSpec.filename.toLowerCase(),
+              )
+            ) {
+              return prev;
+            }
+            return [...prev, customSpec];
+          });
+        }}
+        onRemoveCustomModel={(modelId) => {
+          setCustomModels((prev) => prev.filter((m) => m.id !== modelId));
+          if (selectedModelId === modelId) {
+            setSelectedModelId(PERSIAN_MODEL_CATALOG[0].id);
+          }
+        }}
+        onRefreshInstalled={refreshInstalledModels}
+      />
     </div>
   );
 }

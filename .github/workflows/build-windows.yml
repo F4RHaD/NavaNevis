@@ -1,4 +1,4 @@
-name: Build NavaNevis Windows 11 x64
+name: Build Transync Windows 11 x64
 
 on:
   push:
@@ -88,7 +88,7 @@ jobs:
           Copy-Item -Path $ffmpegExe.FullName -Destination "src-tauri\resources\ffmpeg.exe" -Force
           Get-Item "src-tauri\resources\ffmpeg.exe" | Select-Object Name, Length
 
-      - name: Build NavaNevis Windows x64 (Vulkan / CPU)
+      - name: Build Transync Windows x64 (Vulkan / CPU)
         shell: pwsh
         run: |
           $feature = if ("${{ inputs.backend }}" -eq "cpu") { "whisper-cpu" } else { "whisper-vulkan" }
@@ -104,7 +104,7 @@ jobs:
       - name: Upload Windows Installers (.exe / .msi) to Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: NavaNevis-windows-x64-v${{ steps.meta.outputs.version }}
+          name: Transync-windows-x64-v${{ steps.meta.outputs.version }}
           path: |
             src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
             src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi
@@ -113,7 +113,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.meta.outputs.version }}
-          name: NavaNevis v${{ steps.meta.outputs.version }} — Windows 11 x64
+          name: Transync v${{ steps.meta.outputs.version }} — Windows 11 x64
           generate_release_notes: true
           prerelease: false
           make_latest: true

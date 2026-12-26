@@ -16,6 +16,57 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Figma-style frosted glass ambient mesh backdrop */
+.transync-canvas {
+  background-color: #f4f7fb;
+  background-image:
+    radial-gradient(at 14% 12%, rgba(56, 189, 248, 0.22) 0px, transparent 48%),
+    radial-gradient(at 86% 18%, rgba(167, 139, 250, 0.20) 0px, transparent 46%),
+    radial-gradient(at 78% 84%, rgba(251, 146, 60, 0.14) 0px, transparent 44%),
+    radial-gradient(at 18% 86%, rgba(52, 211, 153, 0.15) 0px, transparent 45%);
+  background-attachment: fixed;
+}
+
+.dark .transync-canvas {
+  background-color: #0b0f17;
+  background-image:
+    radial-gradient(at 16% 14%, rgba(14, 165, 233, 0.18) 0px, transparent 50%),
+    radial-gradient(at 84% 18%, rgba(139, 92, 246, 0.18) 0px, transparent 48%),
+    radial-gradient(at 80% 85%, rgba(236, 72, 153, 0.10) 0px, transparent 46%),
+    radial-gradient(at 20% 84%, rgba(16, 185, 129, 0.12) 0px, transparent 48%);
+  background-attachment: fixed;
+}
+
+.glass-surface {
+  background: rgba(255, 255, 255, 0.68);
+  backdrop-filter: blur(22px) saturate(140%);
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 12px 36px -14px rgba(15, 23, 42, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.7);
+}
+
+.dark .glass-surface {
+  background: rgba(19, 24, 36, 0.66);
+  backdrop-filter: blur(22px) saturate(135%);
+  -webkit-backdrop-filter: blur(22px) saturate(135%);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  box-shadow: 0 16px 40px -16px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.glass-subtle {
+  background: rgba(255, 255, 255, 0.52);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+}
+
+.dark .glass-subtle {
+  background: rgba(255, 255, 255, 0.04);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

@@ -68,8 +68,27 @@ pub struct DownloadManager {
 
 pub fn models_dir() -> PathBuf {
     let base = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
-    let dir = base.join("NavaNevis").join("models");
+    let dir = base.join("Transync").join("models");
     let _ = fs::create_dir_all(&dir);
+
+    // Preserve any existing downloaded models from legacy NavaNevis folder automatically
+    let legacy_dir = base.join("NavaNevis").join("models");
+    if legacy_dir.exists() {
+        if let Ok(entries) = fs::read_dir(&legacy_dir) {
+            for entry in entries.flatten() {
+                let src = entry.path();
+                if src.is_file() {
+                    if let Some(name) = src.file_name() {
+                        let dst = dir.join(name);
+                        if !dst.exists() {
+                            let _ = fs::rename(&src, &dst);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     dir
 }
 
@@ -83,7 +102,7 @@ pub fn validate_ggml_model_file(path: &Path) -> Result<(), String> {
     file.read_exact(&mut magic)
         .map_err(|e| format!("خطا در خواندن ابتدای فایل مدل: {e}"))?;
     if &magic == b"GGUF" {
-        return Err("فایل انتخاب‌شده از نوع GGUF است. نوانویس برای مدل‌های Whisper از فرمت GGML (فایل .bin) استفاده می‌کند.".into());
+        return Err("فایل انتخاب‌شده از نوع GGUF است. Transync برای مدل‌های Whisper از فرمت GGML (فایل .bin) استفاده می‌کند.".into());
     }
     let is_ggml = matches!(
         &magic,
@@ -156,7 +175,7 @@ pub async fn start_or_resume_download(
     let meta_path = dir.join(format!("{filename}.part.meta.json"));
 
     let client = reqwest::Client::builder()
-        .user_agent("NavaNevis/0.1.0")
+        .user_agent("Transync/0.4.0")
         .connect_timeout(Duration::from_secs(20))
         .build()
         .map_err(|e| format!("خطا در ساخت کلاینت HTTP: {e}"))?;

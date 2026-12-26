@@ -2,7 +2,6 @@ import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import type {
-  AudioSourceKind,
   ComputeBackend,
   HardwareCapabilities,
   ModelRuntimeState,
@@ -133,7 +132,6 @@ export async function saveExportFile(params: {
     return savedPath ? { saved: true, path: savedPath } : { saved: false };
   }
 
-  // Modern Chromium browsers support native Save As dialog via File System Access API
   const win = window as Window & {
     showSaveFilePicker?: (opts: {
       suggestedName?: string;
@@ -170,7 +168,6 @@ export async function saveExportFile(params: {
       if (err instanceof DOMException && err.name === 'AbortError') {
         return { saved: false };
       }
-      // Fall through to anchor download if blocked by iframe cross-origin policy
     }
   }
 
@@ -192,7 +189,6 @@ export async function transcribeMediaFile(params: {
   modelId: string;
   backend: ComputeBackend;
   language: string;
-  initialPrompt?: string;
 }): Promise<TranscriptSegment[]> {
   if (!isTauriDesktop()) {
     throw new Error('موتور آفلاین whisper.cpp در نسخه دسکتاپ اجرا می‌شود.');
@@ -212,24 +208,6 @@ export async function getModelsDirPath(): Promise<string | null> {
 export async function openModelsFolder(): Promise<void> {
   if (!isTauriDesktop()) return;
   return invoke('open_models_folder');
-}
-
-export async function startLiveAudioCapture(params: {
-  source: AudioSourceKind;
-  modelId: string;
-  backend: ComputeBackend;
-  language?: string;
-  initialPrompt?: string;
-}): Promise<void> {
-  if (!isTauriDesktop()) {
-    throw new Error('ضبط WASAPI Loopback صدای مرورگر/سیستم مخصوص نسخه دسکتاپ Windows 11 است.');
-  }
-  return invoke('start_live_capture', params);
-}
-
-export async function stopLiveAudioCapture(): Promise<void> {
-  if (!isTauriDesktop()) return;
-  return invoke('stop_live_capture');
 }
 
 export type TauriFileDropPayload =
@@ -271,36 +249,6 @@ export async function listenTranscriptionProgress(
   if (!isTauriDesktop()) return () => {};
   return listen('transcription-progress', (event) => {
     handler(event.payload as { stage: string; percent: number; message: string });
-  });
-}
-
-export async function listenLiveTranscriptSegment(
-  handler: (segment: TranscriptSegment) => void,
-): Promise<UnlistenFn> {
-  if (!isTauriDesktop()) return () => {};
-  return listen('live-transcript-segment', (event) => {
-    handler(event.payload as TranscriptSegment);
-  });
-}
-
-export async function listenLiveCaptureError(
-  handler: (message: string) => void,
-): Promise<UnlistenFn> {
-  if (!isTauriDesktop()) return () => {};
-  return listen('live-capture-error', (event) => {
-    handler(String(event.payload ?? 'خطا در ضبط زنده صدا'));
-  });
-}
-
-export async function listenLiveAudioLevel(
-  handler: (levelPct: number) => void,
-): Promise<UnlistenFn> {
-  if (!isTauriDesktop()) return () => {};
-  return listen('live-audio-level', (event) => {
-    const payload = event.payload as { levelPct?: number };
-    if (typeof payload?.levelPct === 'number') {
-      handler(payload.levelPct);
-    }
   });
 }
 

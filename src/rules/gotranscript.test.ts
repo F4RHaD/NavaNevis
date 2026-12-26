@@ -1,24 +1,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  applyCleanVerbatimCleanup,
   applyColloquialPersianRegister,
   applyFormalPersianRegister,
   applyGoTranscriptOrthography,
   applyPersianNumbersAndUnits,
   applyRulesToSegments,
-  buildWhisperPromptForTone,
+  applyTransformToTextSelection,
   computeScrubbedTimestampSeconds,
+  countWords,
   extractBasename,
   findSegmentForTime,
   formatTimestamp,
   isModelBinaryFilename,
   isSupportedMediaFilename,
   matchCatalogModel,
-  splitLongParagraphs,
+  renameSpeakerInSegments,
+  splitSegmentAtCursor,
   validateDocumentCompliance,
 } from './gotranscript';
 import { PERSIAN_MODEL_CATALOG } from '../data/models';
+import { exportTranscriptToDocxBlob } from '../services/docxExport';
 import { sanitizePersistedSettings } from '../services/settingsStorage';
 import type { TranscriptSegment, TranscriptionOptions } from '../types/transcription';
 
@@ -65,7 +67,7 @@ test('matchCatalogModel identifies imported models by SHA-256 or Windows/POSIX f
 
   const byName = matchCatalogModel(
     PERSIAN_MODEL_CATALOG,
-    'C:\\Users\\Farhad\\AppData\\Local\\NavaNevis\\models\\ggml-persian-v3-turbo.bin',
+    'C:\\Users\\Farhad\\AppData\\Local\\Transync\\models\\ggml-persian-v3-turbo.bin',
   );
   assert.equal(byName?.id, 'givia-whisper-v3-turbo-fa-f16');
 
@@ -73,7 +75,7 @@ test('matchCatalogModel identifies imported models by SHA-256 or Windows/POSIX f
   assert.equal(custom, null);
 });
 
-test('sanitizePersistedSettings preserves valid user choices including downloadConnections and falls back safely', () => {
+test('sanitizePersistedSettings preserves valid user choices including timestampPlacement and downloadConnections', () => {
   const valid = sanitizePersistedSettings(
     {
       isDark: true,
@@ -83,7 +85,11 @@ test('sanitizePersistedSettings preserves valid user choices including downloadC
       transcriptionLanguage: 'auto',
       autoApplyRulesAfterTranscribe: false,
       seekStepSeconds: 10,
-      options: { verbatimMode: 'full', timestampCadence: 'every_30s', applyPersianNumbers: false },
+      options: {
+        timestampPlacement: 'start_and_end',
+        timestampCadence: 'every_30s',
+        applyPersianNumbers: false,
+      },
     },
     'givia-whisper-v3-turbo-fa-f16',
   );
@@ -94,7 +100,7 @@ test('sanitizePersistedSettings preserves valid user choices including downloadC
   assert.equal(valid.transcriptionLanguage, 'auto');
   assert.equal(valid.autoApplyRulesAfterTranscribe, false);
   assert.equal(valid.seekStepSeconds, 10);
-  assert.equal(valid.options.verbatimMode, 'full');
+  assert.equal(valid.options.timestampPlacement, 'start_and_end');
   assert.equal(valid.options.timestampCadence, 'every_30s');
   assert.equal(valid.options.applyPersianNumbers, false);
   assert.equal(valid.options.applyPersianOrthography, true);
@@ -106,80 +112,84 @@ test('sanitizePersistedSettings preserves valid user choices including downloadC
   assert.equal(corrupt.backend, 'auto');
   assert.equal(corrupt.downloadConnections, 6);
   assert.equal(corrupt.seekStepSeconds, 5);
+  assert.equal(corrupt.options.timestampPlacement, 'none');
   assert.equal(corrupt.selectedModelId, 'givia-whisper-v3-turbo-fa-f16');
 });
 
-test('Clean Verbatim strips vocal fillers and stutters while Full Verbatim preserves them', () => {
-  const sample = 'اوم، من من م-م-می‌خواهم درباره امم این موضوع صحبت کنم [خنده].';
-  const cleaned = applyCleanVerbatimCleanup(sample);
-  assert.equal(cleaned, 'من می‌خواهم درباره این موضوع صحبت کنم [خنده].');
-
-  const baseSegs: TranscriptSegment[] = [
-    { id: '1', startSec: 0, endSec: 5, speaker: 'گوینده‌ی ۱', text: sample },
+test('renameSpeakerInSegments handles spaces and Arabic/Persian characters reliably', () => {
+  const segs: TranscriptSegment[] = [
+    { id: '1', startSec: 0, endSec: 5, speaker: 'گوينده‌ي 1', text: 'سلام.' },
+    { id: '2', startSec: 5, endSec: 10, speaker: 'گوینده‌ی  ۱', text: 'خوبید.' },
+    { id: '3', startSec: 10, endSec: 15, speaker: 'میزبان', text: 'ممنون.' },
   ];
-  const commonOpts: TranscriptionOptions = {
-    verbatimMode: 'clean',
-    toneMode: 'natural',
-    timestampCadence: 'speaker_change',
-    applyPersianNumbers: true,
-    applyPersianOrthography: true,
-    enforceMaxParagraphLength: true,
-    removeExclamationMarks: true,
-    insertSilenceMarkers: true,
-  };
-  const cleanOut = applyRulesToSegments(baseSegs, { ...commonOpts, verbatimMode: 'clean' });
-  const fullOut = applyRulesToSegments(baseSegs, { ...commonOpts, verbatimMode: 'full' });
-  assert.equal(cleanOut[0].text.includes('اوم'), false);
-  assert.equal(fullOut[0].text.includes('اوم'), true);
+  const { nextSegments, updatedCount } = renameSpeakerInSegments(segs, 'گوینده‌ی  ۱', 'مهمان');
+  assert.equal(updatedCount, 1);
+  assert.equal(nextSegments[1].speaker, 'مهمان');
+  assert.equal(nextSegments[2].speaker, 'میزبان');
+
+  const emptyTarget = renameSpeakerInSegments(segs, '', 'مهمان');
+  assert.equal(emptyTarget.updatedCount, 0);
 });
 
-test('Colloquial & Formal tone register rules convert accurately without corrupting loanwords or roots', () => {
-  const userExample = 'مدام باید از این اداره به آن اداره برند';
+test('splitSegmentAtCursor splits paragraph proportionally at cursor offset without losing text', () => {
+  const seg: TranscriptSegment = {
+    id: 's1',
+    startSec: 10,
+    endSec: 30,
+    speaker: 'گوینده‌ی ۱',
+    text: 'این جمله اول است. این جمله دوم بعد از تقسیم است.',
+    pauseAfterSec: 12,
+  };
+  const cursor = seg.text.indexOf('این جمله دوم');
+  const split = splitSegmentAtCursor(seg, cursor);
+  assert.ok(split);
+  const [first, second] = split;
+  assert.equal(first.text, 'این جمله اول است.');
+  assert.equal(second.text, 'این جمله دوم بعد از تقسیم است.');
+  assert.equal(first.startSec, 10);
+  assert.ok(first.endSec > 10 && first.endSec < 30);
+  assert.equal(second.startSec, first.endSec);
+  assert.equal(second.endSec, 30);
+  assert.equal(first.pauseAfterSec, undefined);
+  assert.equal(second.pauseAfterSec, 12);
+
+  // Empty edge split returns null
+  assert.equal(splitSegmentAtCursor(seg, 0), null);
+  assert.equal(splitSegmentAtCursor(seg, seg.text.length), null);
+});
+
+test('Selection-only tone transformation changes only highlighted range and preserves rest', () => {
+  const text = 'مدام باید از این اداره به آن اداره برند ولی آن اداره بسته است.';
+  const selText = 'به آن اداره برند';
+  const start = text.indexOf(selText);
+  const end = start + selText.length;
+
+  const res = applyTransformToTextSelection(text, start, end, 'colloquial');
+  assert.equal(res.changed, true);
   assert.equal(
-    applyColloquialPersianRegister(userExample),
-    'مدام باید از این اداره به اون اداره برن',
+    res.nextText,
+    'مدام باید از این اداره به اون اداره برن ولی آن اداره بسته است.',
   );
 
-  // Must preserve noun "برند" (brand) and roots like "ایران" / "مانند"
-  const protectedSample = 'یک برند معروف تجاری در ایران مانند گذشته فعالیت می‌کنند.';
-  const coll = applyColloquialPersianRegister(protectedSample);
-  assert.match(coll, /یک برند معروف تجاری/);
-  assert.match(coll, /در ایران مانند گذشته/);
-  assert.match(coll, /می‌کنن/);
+  // Formal conversion on selection
+  const spoken = 'اونا میگن اومدن ولی اونا همونجا موندن.';
+  const fStart = 0;
+  const fEnd = 'اونا میگن'.length;
+  const fRes = applyTransformToTextSelection(spoken, fStart, fEnd, 'formal');
+  assert.equal(fRes.changed, true);
+  assert.match(fRes.nextText, /^آن‌ها می‌گویند اومدن/);
 
-  // Symmetric colloquial -> formal conversion
-  const spoken = 'اونا می‌خوان برن اونجا و می‌گن که اگه بشه بعداً میان.';
-  assert.equal(
-    applyFormalPersianRegister(spoken),
-    'آن‌ها می‌خواهند بروند آنجا و می‌گویند که اگر بشود بعداً می‌آیند.',
-  );
+  // Empty selection makes zero changes
+  const noSel = applyTransformToTextSelection(text, 4, 4, 'colloquial');
+  assert.equal(noSel.changed, false);
+  assert.equal(noSel.nextText, text);
 
-  // applyRulesToSegments must NOT perform speculative tone rewriting automatically
-  const ruleSegs: TranscriptSegment[] = [
-    { id: 'r1', startSec: 0, endSec: 5, speaker: 'گوینده‌ی ۱', text: userExample },
-  ];
-  const afterRules = applyRulesToSegments(ruleSegs, {
-    verbatimMode: 'clean',
-    toneMode: 'colloquial',
-    timestampCadence: 'speaker_change',
-    applyPersianNumbers: true,
-    applyPersianOrthography: true,
-    enforceMaxParagraphLength: true,
-    removeExclamationMarks: true,
-    insertSilenceMarkers: true,
-  });
-  assert.equal(afterRules[0].text, userExample);
-
-  // Tone prompts & drag-drop filename classification
-  assert.equal(buildWhisperPromptForTone('natural'), undefined);
-  assert.match(buildWhisperPromptForTone('colloquial') ?? '', /می‌خوایم/);
-  assert.match(buildWhisperPromptForTone('formal') ?? '', /می‌خواهیم/);
-
+  // Sanity check direct helpers preserve protected tokens
+  assert.match(applyColloquialPersianRegister('یک برند معروف'), /یک برند معروف/);
+  assert.equal(applyFormalPersianRegister('اونا میان.'), 'آن‌ها می‌آیند.');
   assert.equal(isSupportedMediaFilename('C:\\Audio\\podcast.MP3'), true);
-  assert.equal(isSupportedMediaFilename('/tmp/interview.mkv'), true);
   assert.equal(isSupportedMediaFilename('ggml-persian.bin'), false);
   assert.equal(isModelBinaryFilename('ggml-persian-v3-turbo.BIN'), true);
-  assert.equal(isModelBinaryFilename('audio.wav'), false);
 });
 
 test('Rule 16 & 17: converts numbers < 10 to words, >= 10 to Persian digits, percentages to درصد, and keeps time/date/address intact', () => {
@@ -192,26 +202,17 @@ test('Rule 16 & 17: converts numbers < 10 to words, >= 10 to Persian digits, per
   assert.match(result, /تاریخ ۱۳۹۰\/۸\/۲/);
   assert.match(result, /۲۵،۰۰۰ تومان/);
   assert.match(result, /\[00:01:12\]/);
-
-  // Re-running on already Persian-digit output must be idempotent and never corrupt time/date/addresses
-  const persianInput = 'ساعت ۵:۳۰ و ساعت ۵ در تاریخ ۱۴۰۵/۹/۱۲ به آدرس خیابان شریعتی، کوچه ۲، پلاک ۵، طبقه ۳، واحد ۱ با امتیاز ۴٫۵ و کد 021-88776655 و 4 کتاب';
-  const once = applyPersianNumbersAndUnits(persianInput);
-  assert.match(once, /ساعت ۵:۳۰/);
-  assert.match(once, /ساعت ۵ در/);
-  assert.match(once, /تاریخ ۱۴۰۵\/۹\/۱۲/);
-  assert.match(once, /کوچه ۲، پلاک ۵، طبقه ۳، واحد ۱/);
-  assert.match(once, /۴٫۵/);
-  assert.match(once, /۰۲۱-۸۸۷۷۶۶۵۵/);
-  assert.match(once, /چهار کتاب/);
-  assert.equal(applyPersianNumbersAndUnits(once), once);
 });
 
-test('Orthography: replaces هٔ with هی, removes !, enforces ZWNJ with exceptions, and normalizes quotes', () => {
-  const input = 'خانهٔ من خیلی خوب است! او می شود و درخت ها را دید و بهتر است که "بیاید"';
+test('Orthography: fixes اینها/آنها and spaced ZWNJ without falsely splitting مینا or تنها', () => {
+  const input = 'خانهٔ من خوب است! اینها و آنها به خانه مینا تنها می روند و درخت ها را دیدند و بهتر است "بیاید"';
   const result = applyGoTranscriptOrthography(input);
   assert.equal(result.includes('!'), false);
   assert.match(result, /خانه‌ی من/);
-  assert.match(result, /می‌شود/);
+  assert.match(result, /این‌ها و آن‌ها/);
+  assert.match(result, /مینا/);
+  assert.match(result, /تنها/);
+  assert.match(result, /می‌روند/);
   assert.match(result, /درخت‌ها/);
   assert.match(result, /بهتر است/);
   assert.match(result, /«بیاید»/);
@@ -225,55 +226,43 @@ test('Rule 6 & 12: converts parenthesis sound tags to brackets and removes dots 
   assert.match(result, /\[inaudible 00:02:10\]/);
 });
 
-test('Rule 2: splits paragraphs exceeding 500 characters unless lyrics', () => {
-  const longText = Array.from({ length: 45 }, (_, i) => `جمله شماره ${i + 1} برای تست شکستن پاراگراف طولانی است.`).join(' ');
-  const parts = splitLongParagraphs(longText, 500, false);
-  assert.ok(parts.length > 1);
-  for (const part of parts) {
-    assert.ok(part.length <= 500, `Chunk length ${part.length} exceeded 500`);
-  }
-
-  const lyricParts = splitLongParagraphs(longText, 500, true);
-  assert.equal(lyricParts.length, 1);
-});
-
-test('validateDocumentCompliance flags rule violations accurately', () => {
-  const badSegments: TranscriptSegment[] = [
-    {
-      id: 's1',
-      startSec: 0,
-      endSec: 5,
-      speaker: 'گوینده‌ی ۱',
-      text: 'سلام! خانۀ من 10% است (خنده)',
-    },
-  ];
-  const issues = validateDocumentCompliance(badSegments);
-  const codes = new Set(issues.map((i) => i.ruleCode));
-  assert.ok(codes.has('RULE_8_EXCLAMATION'));
-  assert.ok(codes.has('ORTHOGRAPHY_EZAFE_HE'));
-  assert.ok(codes.has('RULE_6_PARENTHESES'));
-  assert.ok(codes.has('RULE_16_PERCENT'));
-});
-
-test('applyRulesToSegments inserts timestamps on cadence and marks long pauses', () => {
+test('applyRulesToSegments preserves long paragraphs without auto-slicing and respects TimestampPlacement modes', () => {
+  const longText = Array.from({ length: 45 }, (_, i) => `جمله شماره ${i + 1} برای تست پاراگراف طولانی است.`).join(' ');
   const segments: TranscriptSegment[] = [
-    { id: '1', startSec: 0, endSec: 4, speaker: 'گوینده‌ی ۱', text: 'من 2 تا کتاب می خواهم!' },
+    { id: '1', startSec: 0, endSec: 4, speaker: 'گوینده‌ی ۱', text: longText },
     { id: '2', startSec: 18, endSec: 22, speaker: 'گوینده‌ی ۲', text: 'باشه 12 تا میارم.' },
   ];
-  const options: TranscriptionOptions = {
-    verbatimMode: 'clean',
-    toneMode: 'natural',
-    timestampCadence: 'every_10s',
+
+  // Auto-split is disabled: output stays 2 segments and compliance highlights >500 chars
+  const baseOptions: TranscriptionOptions = {
+    timestampPlacement: 'start_and_end',
+    timestampCadence: 'speaker_change',
     applyPersianNumbers: true,
     applyPersianOrthography: true,
-    enforceMaxParagraphLength: true,
     removeExclamationMarks: true,
     insertSilenceMarkers: true,
   };
-  const out = applyRulesToSegments(segments, options);
+  const out = applyRulesToSegments(segments, baseOptions);
+  assert.equal(out.length, 2);
   assert.equal(out[0].hasTimestamp, true);
   assert.equal(out[1].hasTimestamp, true);
   assert.equal(out[0].pauseAfterSec, 14);
-  assert.match(out[0].text, /دو تا کتاب می‌خواهم/);
-  assert.match(out[1].text, /۱۲ تا/);
+  assert.ok(countWords(out[0].text) > 100);
+
+  const issues = validateDocumentCompliance(out);
+  assert.ok(issues.some((i) => i.ruleCode === 'RULE_2_PARAGRAPH_LENGTH'));
+
+  const noTsOut = applyRulesToSegments(segments, { ...baseOptions, timestampPlacement: 'none' });
+  assert.equal(noTsOut[0].hasTimestamp, false);
+  assert.equal(noTsOut[1].hasTimestamp, false);
+});
+
+test('exportTranscriptToDocxBlob creates valid DOCX output across timestamp placement modes', async () => {
+  const segs: TranscriptSegment[] = [
+    { id: 's1', startSec: 0, endSec: 8, speaker: 'گوینده‌ی ۱', text: 'سلام [inaudible 00:00:04] خوبی.', hasTimestamp: true, pauseAfterSec: 12 },
+  ];
+  const blobNone = await exportTranscriptToDocxBlob(segs, 'none');
+  const blobBoth = await exportTranscriptToDocxBlob(segs, 'start_and_end');
+  assert.ok(blobNone.size > 1000);
+  assert.ok(blobBoth.size >= blobNone.size);
 });

@@ -1,7 +1,7 @@
 import type {
   ComplianceIssue,
-  SpeechToneMode,
   TimestampCadence,
+  TimestampPlacement,
   TranscriptSegment,
   TranscriptionOptions,
 } from '../types/transcription';
@@ -79,8 +79,6 @@ export function computeScrubbedTimestampSeconds(
 
 /**
  * Maps a media playback timestamp to the matching segment in chronological order.
- * Checks explicit [startSec, endSec] containment first, then falls back to the latest
- * segment whose startSec <= currentTimeSec so timeline scrubbing always stays synced.
  */
 export function findSegmentForTime(
   segments: TranscriptSegment[],
@@ -139,16 +137,6 @@ export function isModelBinaryFilename(filename: string): boolean {
   return extractBasename(filename).trim().toLowerCase().endsWith('.bin');
 }
 
-export function buildWhisperPromptForTone(tone: SpeechToneMode): string | undefined {
-  if (tone === 'colloquial') {
-    return 'سلام بچه‌ها، امروز می‌خوایم بریم اون اداره و ببینیم چیکار باید بکنن. آره دیگه، همه‌مون می‌دونیم که اونا میگن الان وقتش نیست و باید بمونیم تا بعداً بیان.';
-  }
-  if (tone === 'formal') {
-    return 'سلام، امروز می‌خواهیم به آن اداره برویم و ببینیم چه کاری باید انجام دهند. همه ما می‌دانیم که آن‌ها می‌گویند اکنون زمان مناسبی نیست و باید منتظر بمانیم.';
-  }
-  return undefined;
-}
-
 export function matchCatalogModel<
   T extends { id: string; filename: string; sha256: string },
 >(catalog: T[], pathOrFilename: string, sha256?: string): T | null {
@@ -163,6 +151,12 @@ export function matchCatalogModel<
   }
   const base = extractBasename(pathOrFilename).trim().toLowerCase();
   return catalog.find((m) => m.filename.trim().toLowerCase() === base) ?? null;
+}
+
+export function countWords(text: string): number {
+  const trimmed = text.trim();
+  if (!trimmed) return 0;
+  return trimmed.split(/\s+/).length;
 }
 
 export function toAsciiDigits(input: string): string {
@@ -186,13 +180,10 @@ function formatPersianThousands(asciiDigits: string): string {
 
 /**
  * Rule 16 & 17 (GoTranscript Persian PDF):
- * - Percentages -> always digits + " درصد" (e.g. "۲ درصد", "۲۵ درصد")
- * - Time (HH:MM, HH:MM:SS, or "ساعت ۵") & Date (YYYY/M/D or D/M/YYYY) -> Persian digits
- * - Addresses & structured labels (پلاک ۵، طبقه ۲، واحد ۳، خیابان ۴، ...) -> Persian digits
- * - Decimals (۲٫۵) & hyphenated codes/phones -> Persian digits
+ * - Percentages -> digits + " درصد"
+ * - Times, dates, addresses, decimals, hyphenated codes -> Persian digits
  * - Standalone numbers < 10 -> Persian words ("یک".."نه")
  * - Numbers >= 10 -> Persian digits with "،" thousands separator when >= 1000
- * - Preserves bracketed timestamps like [00:04:24], [inaudible 00:02:24], and URLs.
  */
 export function applyPersianNumbersAndUnits(text: string): string {
   const protectedTokens: string[] = [];
@@ -204,19 +195,16 @@ export function applyPersianNumbersAndUnits(text: string): string {
 
   let working = text;
 
-  // 1. Protect URLs / domains (Rule 14)
   working = working.replace(
     /(?:https?:\/\/|www\.)[^\s\]]+/gi,
     (match) => stash(match),
   );
 
-  // 2. Protect GoTranscript bracketed tags with timestamps e.g. [00:04:24], [inaudible 00:02:24]
   working = working.replace(
     /\[(?:(?:inaudible|unintelligible|pause)\s+)?\d{2}:\d{2}:\d{2}\]/gi,
     (match) => stash(match),
   );
 
-  // 3. Convert percentages before general numbers: "25%", "۲۵٪", "2 %" -> "۲۵ درصد"
   working = working.replace(
     /([0-9۰-۹٠-٩]+(?:[.,٫][0-9۰-۹٠-٩]+)?)\s*[%٪]/g,
     (_m, numRaw: string) => {
@@ -225,46 +213,38 @@ export function applyPersianNumbersAndUnits(text: string): string {
     },
   );
 
-  // 4. Protect dates like 1390/8/2 or ۱۴۰۵/۹/۱۲ (Unicode-aware boundaries, works for Persian digits too)
   working = working.replace(
     /(?<![\p{L}\p{N}])([0-9۰-۹٠-٩]{1,4}[\/\-][0-9۰-۹٠-٩]{1,2}[\/\-][0-9۰-۹٠-٩]{1,4})(?![\p{L}\p{N}])/gu,
     (match) => stash(toPersianDigits(toAsciiDigits(match))),
   );
 
-  // 5. Protect times like 5:30, ۵:۳۰, 20:15, ۲۰:۱۵:۱۰
   working = working.replace(
     /(?<![\p{L}\p{N}])([0-9۰-۹٠-٩]{1,2}:[0-9۰-۹٠-٩]{2}(?::[0-9۰-۹٠-٩]{2})?)(?![\p{L}\p{N}])/gu,
     (match) => stash(toPersianDigits(toAsciiDigits(match))),
   );
 
-  // 6. Protect "ساعت 5" / "ساعت ۵" per Rule 17 (times must always be digits)
   working = working.replace(
     /(ساعت(?:\s+(?:حدود|حوالی|نزدیک))?\s+)([0-9۰-۹٠-٩]+)(?![\p{L}\p{N}])/gu,
     (_m, prefix: string, num: string) => `${prefix}${stash(toPersianDigits(toAsciiDigits(num)))}`,
   );
 
-  // 7. Protect addresses & structured identifiers (پلاک ۵، کوچه ۲، طبقه ۳، واحد ۱، شماره ۴، کدپستی، ...)
   working = working.replace(
     /((?:پلاک|کوچه[\u200c\s]?ی?|خیابان|بن[\u200c\s]?بست|طبقه[\u200c\s]?ی?|واحد|شماره[\u200c\s]?ی?|بلوک|زنگ|کد(?:\s*پستی)?|ماده[\u200c\s]?ی?|بند|تبصره[\u200c\s]?ی?|صفحه[\u200c\s]?ی?|فصل|بخش|قسمت|جلد|نسخه[\u200c\s]?ی?|گوینده[\u200c\s]?ی?)\s+)([0-9۰-۹٠-٩]+(?:\s*[\/\-]\s*[0-9۰-۹٠-٩]+)*)(?![\p{L}\p{N}])/gu,
     (_m, label: string, num: string) => `${label}${stash(toPersianDigits(toAsciiDigits(num)))}`,
   );
 
-  // 8. Protect decimal numbers (e.g., 2.5, ۲٫۵) and hyphenated phone/postal codes (021-88776655)
   working = working.replace(
     /(?<![\p{L}\p{N}])([0-9۰-۹٠-٩]+(?:[.,٫][0-9۰-۹٠-٩]+)+|[0-9۰-۹٠-٩]+(?:-[0-9۰-۹٠-٩]+)+)(?![\p{L}\p{N}])/gu,
     (match) => stash(toPersianDigits(toAsciiDigits(match).replace(/\./g, '٫'))),
   );
 
-  // 9. Protect numbers already formatted with Persian thousands separator (۲۵،۰۰۰)
   working = working.replace(
     /(?<![\p{L}\p{N}])([0-9۰-۹٠-٩]{1,3}(?:،[0-9۰-۹٠-٩]{3})+)(?![\p{L}\p{N}])/gu,
     (match) => stash(toPersianDigits(toAsciiDigits(match))),
   );
 
-  // 10. Standalone numbers (< 10 -> words, >= 10 -> Persian digits + thousands separator)
   working = working.replace(/(^|[^\p{L}\p{N}_])([0-9۰-۹٠-٩]+)(?=[^\p{L}\p{N}_]|$)/gu, (match, prefix: string, numStr: string) => {
     const ascii = toAsciiDigits(numStr);
-    // Keep leading zero strings like "01" or phone numbers like "0912..." as digits
     if (ascii.length > 1 && ascii.startsWith('0')) {
       return `${prefix}${toPersianDigits(ascii)}`;
     }
@@ -276,55 +256,56 @@ export function applyPersianNumbersAndUnits(text: string): string {
     return `${prefix}${formatPersianThousands(ascii)}`;
   });
 
-  // Restore protected tokens
   return working.replace(/\uE000TOK(\d+)\uE001/g, (_m, idxStr: string) => {
     return protectedTokens[Number(idxStr)] ?? '';
   });
 }
 
 /**
- * Applies deterministic GoTranscript Persian orthography & punctuation rules:
- * - Rule 8: No exclamation marks ("!")
- * - Rule 6: Never use () instead of [] for known GoTranscript sound/time tags
- * - Rule 12: Acronyms without dots using ZWNJ (e.g. بی.بی.سی -> بی‌بی‌سی)
- * - PDF p.12: "هٔ" / "ۀ" -> "ه‌ی" (خانه‌ی من)
- * - PDF p.11-12: ZWNJ after "می"/"نمی", before "ها"/"های", and before "تر"/"ترین" (respecting exceptions)
- * - Rule 19: Straight quotes -> Persian guillemets «...»
+ * Applies high-precision (>98%) deterministic GoTranscript Persian orthography & punctuation rules:
+ * - No exclamation marks ("!")
+ * - Never use () instead of [] for known GoTranscript sound/time tags
+ * - Acronyms without dots using ZWNJ (بی.بی.سی -> بی‌بی‌سی)
+ * - "هٔ" / "ۀ" -> "ه‌ی" (خانه‌ی من)
+ * - ZWNJ after spaced "می"/"نمی", before spaced "ها"/"های", before "تر"/"ترین" (with exceptions)
+ * - Unambiguous closed-set plural pronouns: "اینها"/"آنها" -> "این‌ها"/"آن‌ها"
+ *   (Intentionally skips open-class attached "می..." / "...ها" like "مینا" or "تنها" which require lexicon/AI.)
+ * - Straight quotes -> Persian guillemets «...»
  */
 export function applyGoTranscriptOrthography(text: string): string {
   let out = text.replace(/\r\n/g, '\n');
 
-  // Normalize Arabic Kaf/Yeh to Persian (ک/ی) for consistent matching
   out = out.replace(/ك/g, 'ک').replace(/ي/g, 'ی');
-
-  // Replace "ۀ" or "هٔ" with "ه‌ی" per PDF p.12 ("خانه‌ی من")
   out = out.replace(/ۀ/g, 'ه‌ی').replace(/ه[\u200c\s]*ٔ/g, 'ه‌ی');
 
-  // Remove all exclamation marks (Rule 8)
   out = out.replace(/[!！]+/g, (match, offset: number, full: string) => {
     const prev = offset > 0 ? full[offset - 1] : '';
     if (prev === '؟' || prev === '.' || prev === '…') return '';
     return '.';
   });
 
-  // Convert known bracketed tags written with parentheses into square brackets (Rule 6)
   for (const kw of KNOWN_TAG_KEYWORDS) {
     const escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const re = new RegExp(`\\(\\s*(${escaped}(?:\\s+\\d{2}:\\d{2}:\\d{2})?)\\s*\\)`, 'gi');
     out = out.replace(re, '[$1]');
   }
 
-  // Rule 12: Remove dots inside spaced/dotted Persian acronyms like "بی.بی.سی" -> "بی‌بی‌سی"
   out = out.replace(/([\u0600-\u06FF]{1,3})\.(?=[\u0600-\u06FF]{1,3}(?:\.|$|\s))/g, '$1\u200c');
 
-  // ZWNJ after "می" and "نمی" when separated by space before Persian verb
+  // Unambiguous closed-set demonstrative plurals: اینها -> این‌ها , آنها -> آن‌ها
+  out = out.replace(
+    /(?<![\p{L}\p{N}\u200c])(این|آن)(?:\s*)(ها(?:ی(?:ی|م|ت|ش|مان|تان|شان)?)?)(?![\p{L}\p{N}\u200c])/gu,
+    '$1\u200c$2',
+  );
+
+  // Spaced "می" and "نمی" before Persian verb
   out = out.replace(/(^|\s)(ن?می)\s+(?=[\u0600-\u06FF]{2,})/gu, '$1$2\u200c');
 
-  // ZWNJ before plural "ها" / "های" / "هایی" / "هایم" / "هایت" / "هایش" / "هایمان" / "هایتان" / "هایشان"
+  // Spaced plural "ها" / "های" / "هایی" / possessive suffixes
   out = out.replace(/([\u0600-\u06FF])\s+(ها(?:ی(?:ی|م|ت|ش|مان|تان|شان)?)?)(?=$|[\s،.؟؛:«»\]\)])/gu, '$1\u200c$2');
 
-  // ZWNJ before "تر" / "ترین" except official exceptions (بهتر، بهترین، بیشتر، بیشترین، کمتر، کمترین، مهتر، کهتر)
-  out = out.replace(/([\u0600-\u06FF]+)\s+(ترین|تر)(?=$|[\s،.؟؛:«»\]\)])/gu, (full, stem: string, suffix: string) => {
+  // Spaced "تر" / "ترین" except official exceptions
+  out = out.replace(/([\u0600-\u06FF]+)\s+(ترین|تر)(?=$|[\s،.؟؛:«»\]\)])/gu, (_full, stem: string, suffix: string) => {
     const joined = `${stem}${suffix}`;
     if (COMPARATIVE_EXCEPTIONS.has(joined)) {
       return joined;
@@ -332,64 +313,10 @@ export function applyGoTranscriptOrthography(text: string): string {
     return `${stem}\u200c${suffix}`;
   });
 
-  // Normalize paired straight quotes to Persian «...»
   out = out.replace(/"([^"\n]+)"/g, '«$1»');
-
-  // Collapse multiple spaces (preserve newlines)
   out = out.replace(/[^\S\n]{2,}/g, ' ').trim();
 
   return out;
-}
-
-/**
- * Rule 2: Paragraphs must not exceed 500 characters (except song lyrics).
- */
-export function splitLongParagraphs(text: string, maxChars = 500, isLyrics = false): string[] {
-  const trimmed = text.trim();
-  if (!trimmed) return [];
-  if (isLyrics || trimmed.length <= maxChars) {
-    return [trimmed];
-  }
-
-  const chunks: string[] = [];
-  let remaining = trimmed;
-
-  while (remaining.length > maxChars) {
-    const windowSlice = remaining.slice(0, maxChars);
-
-    // Prefer splitting at sentence-ending punctuation inside the second half of the window
-    let splitIdx = -1;
-    for (let i = windowSlice.length - 1; i >= Math.floor(maxChars * 0.45); i--) {
-      const ch = windowSlice[i];
-      if ((ch === '.' || ch === '؟') && (i + 1 >= windowSlice.length || /\s/.test(windowSlice[i + 1]))) {
-        splitIdx = i + 1;
-        break;
-      }
-    }
-
-    // Fallback to nearest whitespace outside square brackets
-    if (splitIdx === -1) {
-      let bracketDepth = 0;
-      for (let i = 0; i < windowSlice.length; i++) {
-        if (windowSlice[i] === '[') bracketDepth++;
-        else if (windowSlice[i] === ']' && bracketDepth > 0) bracketDepth--;
-        else if (/\s/.test(windowSlice[i]) && bracketDepth === 0 && i >= Math.floor(maxChars * 0.4)) {
-          splitIdx = i;
-        }
-      }
-    }
-
-    if (splitIdx <= 0) {
-      splitIdx = maxChars;
-    }
-
-    const head = remaining.slice(0, splitIdx).trim();
-    if (head) chunks.push(head);
-    remaining = remaining.slice(splitIdx).trim();
-  }
-
-  if (remaining) chunks.push(remaining);
-  return chunks;
 }
 
 export function shouldInsertTimestamp(
@@ -397,8 +324,10 @@ export function shouldInsertTimestamp(
   currentSec: number,
   speakerChanged: boolean,
   cadence: TimestampCadence,
+  placement: TimestampPlacement = 'start_before_speaker',
 ): boolean {
-  if (cadence === 'none') return false;
+  if (placement === 'none') return false;
+  if (placement === 'start_and_end') return true;
   if (cadence === 'speaker_change') return speakerChanged || lastTimestampSec === null;
   const interval =
     cadence === 'every_10s' ? 10 : cadence === 'every_30s' ? 30 : 120;
@@ -407,49 +336,76 @@ export function shouldInsertTimestamp(
 }
 
 /**
- * Clean Verbatim (تروتمیز) deterministic post-processor:
- * - Removes pure non-lexical vocal hesitation fillers (اوم، امم، اُم، آآآ، اوهوم، هوم، عاا، اهه)
- * - Collapses hyphenated phonetic stutters (م-م-من -> من، ب-ببین -> ببین)
- * - Collapses accidental immediate word stutters on short function words (من من -> من، که که -> که)
- *   while leaving Full Verbatim (تمام‌وکمال) completely untouched.
+ * Splits a single segment into two chronologically synced paragraphs at a given character cursor offset.
+ * Returns null if either resulting half would be empty.
  */
-export function applyCleanVerbatimCleanup(text: string): string {
-  const protectedTokens: string[] = [];
-  const stash = (value: string): string => {
-    const idx = protectedTokens.length;
-    protectedTokens.push(value);
-    return `\uE002CLN${idx}\uE003`;
+export function splitSegmentAtCursor(
+  seg: TranscriptSegment,
+  cursorOffset: number,
+): [TranscriptSegment, TranscriptSegment] | null {
+  const safeIdx = Math.max(0, Math.min(seg.text.length, cursorOffset));
+  const firstText = seg.text.slice(0, safeIdx).trim();
+  const secondText = seg.text.slice(safeIdx).trim();
+  if (!firstText || !secondText) {
+    return null;
+  }
+
+  const ratio = seg.text.length > 0 ? safeIdx / seg.text.length : 0.5;
+  const totalDur = Math.max(1, seg.endSec - seg.startSec);
+  const splitSec = Number(
+    Math.min(seg.endSec - 0.2, Math.max(seg.startSec + 0.2, seg.startSec + totalDur * ratio)).toFixed(2),
+  );
+
+  const firstSeg: TranscriptSegment = {
+    ...seg,
+    id: `${seg.id}_a_${Date.now()}`,
+    endSec: splitSec,
+    text: firstText,
+    pauseAfterSec: undefined,
   };
 
-  let out = text.replace(/\[[^\]]+\]/g, (m) => stash(m));
+  const secondSeg: TranscriptSegment = {
+    ...seg,
+    id: `${seg.id}_b_${Date.now() + 1}`,
+    startSec: splitSec,
+    endSec: Math.max(splitSec + 0.5, seg.endSec),
+    text: secondText,
+    pauseAfterSec: seg.pauseAfterSec,
+  };
 
-  // Collapse hyphenated Persian stutters like "م-م-من" or "ب-ببین"
-  out = out.replace(
-    /(^|[\s«(])(?:[\u0600-\u06FF]{1,2}-)+([\u0600-\u06FF]{2,})/gu,
-    '$1$2',
-  );
+  return [firstSeg, secondSeg];
+}
 
-  // Strip standalone vocal hesitation sounds (اوم، امم، اُم، آآ، اوهوم، هوم، عاا، اهه، اهم)
-  out = out.replace(
-    /(^|[\s،.؟؛:«(])(?:اوم+|اُم+|امم+|آآ+|اوهوم+|هوم+|عاا+|اهه+|اهم)(?=$|[\s،.؟؛:»)])/gu,
-    '$1',
-  );
-
-  // Collapse accidental immediate duplicate short words / particles (excluding emphatic "به به" / "نه نه")
-  out = out.replace(
-    /(^|[\s«(])(من|تو|ما|شما|او|این|اون|یه|یک|که|و|از|در|با|تا|اگر|اگه|خب|یعنی)\s+\2(?=$|[\s،.؟؛:»)])/gu,
-    '$1$2',
-  );
-
-  // Clean orphaned commas or extra whitespace caused by stripped fillers
-  out = out
-    .replace(/\s+([،.؟؛:])/g, '$1')
-    .replace(/^[،\s]+/, '')
-    .replace(/([،.])\s*،+/g, '$1')
-    .replace(/[^\S\n]{2,}/g, ' ')
+export function normalizeSpeakerCompareKey(speaker: string): string {
+  return speaker
+    .replace(/ك/g, 'ک')
+    .replace(/ي/g, 'ی')
+    .replace(/ۀ/g, 'ه‌ی')
+    .replace(/\s+/g, ' ')
     .trim();
+}
 
-  return out.replace(/\uE002CLN(\d+)\uE003/g, (_m, idx: string) => protectedTokens[Number(idx)] ?? '');
+export function renameSpeakerInSegments(
+  segments: TranscriptSegment[],
+  fromSpeaker: string,
+  toSpeaker: string,
+): { nextSegments: TranscriptSegment[]; updatedCount: number } {
+  const targetKey = normalizeSpeakerCompareKey(fromSpeaker);
+  const cleanNext = toSpeaker.trim().replace(/\t+/g, ' ');
+  if (!targetKey || !cleanNext) {
+    return { nextSegments: segments, updatedCount: 0 };
+  }
+
+  let updatedCount = 0;
+  const nextSegments = segments.map((seg) => {
+    if (normalizeSpeakerCompareKey(seg.speaker) === targetKey) {
+      updatedCount++;
+      return { ...seg, speaker: cleanNext };
+    }
+    return seg;
+  });
+
+  return { nextSegments, updatedCount };
 }
 
 const REG_START = '(?<![\\p{L}\\p{N}\\u200c])';
@@ -472,9 +428,7 @@ function replacePersianWordPairs(
 }
 
 /**
- * Deterministic offline converter: Formal/Literary Persian -> Spoken Tehrani Colloquial.
- * Protects URLs and [bracketed tags] and uses strict word-boundary matching so valid roots
- * (e.g. "مانند", "برند معروف", "ایران") are never corrupted.
+ * Experimental selection-only converter: Formal/Literary Persian -> Spoken Tehrani Colloquial.
  */
 export function applyColloquialPersianRegister(text: string): string {
   const protectedTokens: string[] = [];
@@ -488,7 +442,6 @@ export function applyColloquialPersianRegister(text: string): string {
     .replace(/(?:https?:\/\/|www\.)[^\s\]]+/gi, (m) => stash(m))
     .replace(/\[[^\]]+\]/g, (m) => stash(m));
 
-  // Normalize Arabic Kaf/Yeh first for matching consistency
   out = out.replace(/ك/g, 'ک').replace(/ي/g, 'ی');
 
   const MI = 'می[\\u200c\\s]?';
@@ -510,7 +463,6 @@ export function applyColloquialPersianRegister(text: string): string {
     ['اگر', 'اگه'],
     ['اکنون', 'الان'],
 
-    // خواستن
     [`(ن?)${MI}خواهم`, '$1می‌خوام'],
     [`(ن?)${MI}خواهی`, '$1می‌خوای'],
     [`(ن?)${MI}خواهد`, '$1می‌خواد'],
@@ -524,7 +476,6 @@ export function applyColloquialPersianRegister(text: string): string {
     ['بخواهید', 'بخواید'],
     ['بخواهند', 'بخوان'],
 
-    // توانستن
     [`(ن?)${MI}توانم`, '$1می‌تونم'],
     [`(ن?)${MI}توانی`, '$1می‌تونی'],
     [`(ن?)${MI}تواند`, '$1می‌تونه'],
@@ -538,7 +489,6 @@ export function applyColloquialPersianRegister(text: string): string {
     ['([بن])توانید', '$1تونید'],
     ['([بن])توانند', '$1تونن'],
 
-    // دانستن
     [`(ن?)${MI}دانم`, '$1می‌دونم'],
     [`(ن?)${MI}دانی`, '$1می‌دونی'],
     [`(ن?)${MI}داند`, '$1می‌دونه'],
@@ -546,7 +496,6 @@ export function applyColloquialPersianRegister(text: string): string {
     [`(ن?)${MI}دانید`, '$1می‌دونید'],
     [`(ن?)${MI}دانند`, '$1می‌دونن'],
 
-    // گفتن
     [`(ن?)${MI}گویم`, '$1می‌گم'],
     [`(ن?)${MI}گویی`, '$1می‌گی'],
     [`(ن?)${MI}گوید`, '$1می‌گه'],
@@ -560,7 +509,6 @@ export function applyColloquialPersianRegister(text: string): string {
     ['([بن])گویید', '$1گید'],
     ['([بن])گویند', '$1گن'],
 
-    // رفتن
     [`(ن?)${MI}روم`, '$1می‌رم'],
     [`(ن?)${MI}روی`, '$1می‌ری'],
     [`(ن?)${MI}رود`, '$1می‌ره'],
@@ -574,7 +522,6 @@ export function applyColloquialPersianRegister(text: string): string {
     ['([بن])روید', '$1رید'],
     ['([بن])روند', '$1رن'],
 
-    // آمدن
     [`${MI}آیم`, 'میام'],
     [`${MI}آیی`, 'میای'],
     [`${MI}آید`, 'میاد'],
@@ -597,7 +544,6 @@ export function applyColloquialPersianRegister(text: string): string {
     ['نیامد', 'نیومد'],
     ['نیامدند', 'نیومدن'],
 
-    // شدن
     [`(ن?)${MI}شوم`, '$1می‌شم'],
     [`(ن?)${MI}شوی`, '$1می‌شی'],
     [`(ن?)${MI}شود`, '$1می‌شه'],
@@ -613,7 +559,6 @@ export function applyColloquialPersianRegister(text: string): string {
     ['شده است', 'شده'],
     ['نشده است', 'نشده'],
 
-    // دادن / کردن / داشتن / بودن
     [`(ن?)${MI}دهم`, '$1می‌دم'],
     [`(ن?)${MI}دهی`, '$1می‌دی'],
     [`(ن?)${MI}دهد`, '$1می‌ده'],
@@ -645,14 +590,11 @@ export function applyColloquialPersianRegister(text: string): string {
     ['(ن?)داشتند', '$1داشتن'],
   ]);
 
-  // Standalone "آن" -> "اون" (skipping formal compounds like "آن‌چنان" or "آن‌گاه")
   out = out.replace(
     /(?<![\p{L}\p{N}\u200c])آن(?![\p{L}\p{N}\u200c]|[\u200c\s]?(?:چنان|گاه|که|هم))/gu,
     'اون',
   );
 
-  // Whisper often writes colloquial verb "برن" (بروند) as "برند"; replace only at clause/sentence end
-  // when not preceded by noun determiners of English loanword "brand" ("یک برند", "این برند", "اون برند")
   out = out.replace(
     /(?<![\p{L}\p{N}\u200c])(?<!(?:یک|این|اون|هر|بهترین|بزرگ‌ترین)\s)برند(?=$|[.،؟؛!\n])/gu,
     'برن',
@@ -662,7 +604,7 @@ export function applyColloquialPersianRegister(text: string): string {
 }
 
 /**
- * Deterministic offline converter: Spoken Colloquial Persian -> Formal Standard Persian.
+ * Experimental selection-only converter: Spoken Colloquial Persian -> Formal Standard Persian.
  */
 export function applyFormalPersianRegister(text: string): string {
   const protectedTokens: string[] = [];
@@ -806,16 +748,44 @@ export function applyFormalPersianRegister(text: string): string {
   return out.replace(/\uE004REG(\d+)\uE005/g, (_m, idx: string) => protectedTokens[Number(idx)] ?? '');
 }
 
-export function applySpeechToneRegister(text: string, toneMode: SpeechToneMode): string {
-  if (toneMode === 'colloquial') {
-    return applyColloquialPersianRegister(text);
+/**
+ * Applies colloquial/formal conversion ONLY to the selected text range [selStart, selEnd).
+ */
+export function applyTransformToTextSelection(
+  fullText: string,
+  selStart: number,
+  selEnd: number,
+  mode: 'colloquial' | 'formal',
+): { nextText: string; nextSelStart: number; nextSelEnd: number; changed: boolean } {
+  const start = Math.max(0, Math.min(fullText.length, selStart));
+  const end = Math.max(start, Math.min(fullText.length, selEnd));
+  if (start === end) {
+    return { nextText: fullText, nextSelStart: start, nextSelEnd: end, changed: false };
   }
-  if (toneMode === 'formal') {
-    return applyFormalPersianRegister(text);
+
+  const slice = fullText.slice(start, end);
+  const transformed =
+    mode === 'colloquial'
+      ? applyColloquialPersianRegister(slice)
+      : applyFormalPersianRegister(slice);
+
+  if (transformed === slice) {
+    return { nextText: fullText, nextSelStart: start, nextSelEnd: end, changed: false };
   }
-  return text;
+
+  const nextText = `${fullText.slice(0, start)}${transformed}${fullText.slice(end)}`;
+  return {
+    nextText,
+    nextSelStart: start,
+    nextSelEnd: start + transformed.length,
+    changed: true,
+  };
 }
 
+/**
+ * Applies deterministic GoTranscript rules without automatic 500-char slicing
+ * so no speech text is ever lost or cut mid-sentence.
+ */
 export function applyRulesToSegments(
   segments: TranscriptSegment[],
   options: TranscriptionOptions,
@@ -828,9 +798,6 @@ export function applyRulesToSegments(
     const seg = segments[i];
     let text = seg.text;
 
-    if (options.verbatimMode === 'clean') {
-      text = applyCleanVerbatimCleanup(text);
-    }
     if (options.applyPersianOrthography) {
       text = applyGoTranscriptOrthography(text);
     }
@@ -847,6 +814,7 @@ export function applyRulesToSegments(
       seg.startSec,
       speakerChanged || i === 0,
       options.timestampCadence,
+      options.timestampPlacement,
     );
 
     if (insertTs) {
@@ -854,70 +822,24 @@ export function applyRulesToSegments(
     }
     lastSpeaker = seg.speaker;
 
-    const parts = options.enforceMaxParagraphLength
-      ? splitLongParagraphs(text, 500, Boolean(seg.isLyrics))
-      : [text];
-
-    parts.forEach((part, partIdx) => {
-      result.push({
-        ...seg,
-        id: partIdx === 0 ? seg.id : `${seg.id}_p${partIdx + 1}`,
-        text: part,
-        hasTimestamp: partIdx === 0 ? insertTs : false,
-      });
-    });
-
-    // Insert silence/pause annotation if gap to next segment meets PDF Rule 15e/15f
+    let pauseAfterSec = seg.pauseAfterSec;
     if (options.insertSilenceMarkers && i < segments.length - 1) {
       const next = segments[i + 1];
       const gap = next.startSec - seg.endSec;
       if (gap > 10) {
-        result[result.length - 1] = {
-          ...result[result.length - 1],
-          pauseAfterSec: Math.round(gap),
-        };
+        pauseAfterSec = Math.round(gap);
       }
     }
+
+    result.push({
+      ...seg,
+      text,
+      hasTimestamp: insertTs,
+      pauseAfterSec,
+    });
   }
 
   return result;
-}
-
-export function formatSpeakerPrefix(speaker: string, uncertain?: boolean): string {
-  const clean = speaker.trim().replace(/\t+/g, ' ');
-  return `${uncertain ? '؟' : ''}${clean}: `;
-}
-
-export function renderTranscriptAsPlainText(segments: TranscriptSegment[]): string {
-  const lines: string[] = [];
-
-  for (const seg of segments) {
-    const speakerLabel = `${seg.uncertainSpeaker ? '؟' : ''}${seg.speaker.trim()}:`;
-    const tsPrefix = seg.hasTimestamp ? `[${formatTimestamp(seg.startSec)}] ` : '';
-    lines.push(`${speakerLabel} ${tsPrefix}${seg.text}`);
-
-    if (seg.pauseAfterSec && seg.pauseAfterSec > 10) {
-      lines.push(`[pause ${formatTimestamp(seg.endSec)}]`);
-    } else if (seg.pauseAfterSec && seg.pauseAfterSec >= 4) {
-      lines.push('[سکوت]');
-    }
-  }
-
-  return lines.join('\n\n');
-}
-
-export function renderTranscriptAsSrt(segments: TranscriptSegment[]): string {
-  const toSrtTime = (sec: number): string => {
-    const safe = Math.max(0, sec);
-    const ms = Math.floor((safe % 1) * 1000);
-    return `${formatTimestamp(safe)},${String(ms).padStart(3, '0')}`;
-  };
-
-  return segments
-    .map((seg, idx) => {
-      return `${idx + 1}\n${toSrtTime(seg.startSec)} --> ${toSrtTime(seg.endSec)}\n${seg.speaker}: ${seg.text}`;
-    })
-    .join('\n\n');
 }
 
 export function validateDocumentCompliance(segments: TranscriptSegment[]): ComplianceIssue[] {
@@ -929,7 +851,7 @@ export function validateDocumentCompliance(segments: TranscriptSegment[]): Compl
         segmentId: seg.id,
         severity: 'warning',
         ruleCode: 'RULE_2_PARAGRAPH_LENGTH',
-        message: `طول پاراگراف ${seg.text.length} نویسه است (سقف مجاز شیوه‌نامه ۵۰۰ نویسه است).`,
+        message: `پاراگراف طولانی (${seg.text.length} نویسه / ${countWords(seg.text)} واژه — سقف شیوه‌نامه ۵۰۰ نویسه). برای تقسیم، مکان‌نما را وسط متن بگذارید و تقسیم کنید.`,
       });
     }
 

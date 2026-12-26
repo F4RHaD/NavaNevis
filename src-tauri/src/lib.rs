@@ -1,9 +1,7 @@
-mod audio_capture;
 mod downloader;
 mod ffmpeg;
 mod whisper_engine;
 
-use audio_capture::AudioCaptureState;
 use downloader::{
     compute_file_sha256, models_dir, start_or_resume_download, validate_ggml_model_file,
     DownloadManager, ModelRuntimeState,
@@ -45,8 +43,15 @@ struct TranscriptionProgressPayload {
 
 fn app_data_root() -> PathBuf {
     let base = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
-    let dir = base.join("NavaNevis");
+    let dir = base.join("Transync");
     let _ = fs::create_dir_all(&dir);
+
+    let new_settings = dir.join("settings.json");
+    let legacy_settings = base.join("NavaNevis").join("settings.json");
+    if !new_settings.exists() && legacy_settings.exists() {
+        let _ = fs::copy(&legacy_settings, &new_settings);
+    }
+
     dir
 }
 
@@ -215,7 +220,7 @@ async fn perform_model_import(
             && !clean.starts_with("generated-")
             && sha != clean
         {
-            return Err("این فایل با نسخه‌ی رسمی مدل انتخاب‌شده مطابقت ندارد. اگر فایل شخصی یا تبدیل‌شده‌ی دیگری دارید، از دکمه‌ی «افزودن فایل مدل از سیستم» در بالای صفحه استفاده کنید.".into());
+            return Err("این فایل با نسخه‌ی رسمی مدل انتخاب‌شده مطابقت ندارد. اگر فایل شخصی یا تبدیل‌شده‌ی دیگری دارید، از دکمه‌ی «افزودن فایل مدل از سیستم» استفاده کنید.".into());
         }
     }
 
@@ -372,7 +377,6 @@ async fn transcribe_media_file(
     model_id: String,
     backend: ComputeBackend,
     language: String,
-    initial_prompt: Option<String>,
 ) -> Result<Vec<LiveSegment>, String> {
     let input = PathBuf::from(&file_path);
     if !input.exists() {
@@ -381,14 +385,14 @@ async fn transcribe_media_file(
 
     let model_path = models_dir().join(&model_id);
     if !model_path.exists() {
-        return Err("مدل انتخاب‌شده نصب نیست. لطفاً ابتدا از بخش «مدیریت و دانلود مدل‌ها» آن را دانلود یا اضافه کنید.".into());
+        return Err("مدل انتخاب‌شده نصب نیست. لطفاً ابتدا از بخش تنظیمات (⚙️) مدل را دانلود یا از سیستم اضافه کنید.".into());
     }
 
     let unique_id = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    let temp_wav = std::env::temp_dir().join(format!("navanevis_tmp_{unique_id}.wav"));
+    let temp_wav = std::env::temp_dir().join(format!("transync_tmp_{unique_id}.wav"));
 
     let _ = app.emit(
         "transcription-progress",
@@ -422,7 +426,6 @@ async fn transcribe_media_file(
             &model_path,
             &samples,
             &language,
-            initial_prompt.as_deref(),
             backend,
             Some(move |pct: i32| {
                 let mapped = 15 + ((pct.clamp(0, 100) * 85) / 100);
@@ -477,50 +480,12 @@ fn open_models_folder() -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
-fn start_live_capture(
-    app: AppHandle,
-    capture_state: State<'_, AudioCaptureState>,
-    source: String,
-    model_id: String,
-    backend: ComputeBackend,
-    language: Option<String>,
-    initial_prompt: Option<String>,
-) -> Result<(), String> {
-    let model_path = models_dir().join(&model_id);
-    if !model_path.exists() {
-        return Err("مدل انتخاب‌شده نصب نیست. ابتدا از بخش مدیریت مدل‌ها آن را دانلود یا از سیستم اضافه کنید.".into());
-    }
-    audio_capture::start_capture(
-        app,
-        capture_state.running_flag.clone(),
-        source,
-        model_path,
-        backend,
-        language.unwrap_or_else(|| "fa".to_string()),
-        initial_prompt,
-    )
-}
-
-#[tauri::command]
-fn stop_live_capture(capture_state: State<'_, AudioCaptureState>) -> Result<(), String> {
-    let mut guard = capture_state
-        .running_flag
-        .lock()
-        .map_err(|_| "قفل ضبط صوت در دسترس نیست")?;
-    if let Some(flag) = guard.take() {
-        flag.store(true, Ordering::SeqCst);
-    }
-    Ok(())
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .manage(DownloadManager::default())
-        .manage(AudioCaptureState::default())
         .invoke_handler(tauri::generate_handler![
             load_app_settings,
             save_app_settings,
@@ -537,9 +502,7 @@ pub fn run() {
             pick_media_file,
             save_export_file,
             transcribe_media_file,
-            start_live_capture,
-            stop_live_capture,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running NavaNevis");
+        .expect("error while running Transync");
 }

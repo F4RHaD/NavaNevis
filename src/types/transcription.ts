@@ -1,17 +1,12 @@
-export type VerbatimMode = 'clean' | 'full';
-
-export type SpeechToneMode = 'natural' | 'colloquial' | 'formal';
+export type TimestampPlacement = 'none' | 'start_before_speaker' | 'start_and_end';
 
 export type TimestampCadence =
-  | 'none'
   | 'every_10s'
   | 'every_30s'
   | 'every_2m'
   | 'speaker_change';
 
 export type ComputeBackend = 'auto' | 'cuda' | 'vulkan' | 'cpu';
-
-export type AudioSourceKind = 'file' | 'microphone' | 'system_loopback' | 'mic_and_loopback';
 
 export interface TranscriptSegment {
   id: string;
@@ -26,12 +21,10 @@ export interface TranscriptSegment {
 }
 
 export interface TranscriptionOptions {
-  verbatimMode: VerbatimMode;
-  toneMode: SpeechToneMode;
+  timestampPlacement: TimestampPlacement;
   timestampCadence: TimestampCadence;
   applyPersianNumbers: boolean;
   applyPersianOrthography: boolean;
-  enforceMaxParagraphLength: boolean;
   removeExclamationMarks: boolean;
   insertSilenceMarkers: boolean;
 }
