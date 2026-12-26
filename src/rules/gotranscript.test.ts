@@ -13,6 +13,7 @@ import {
   extractBasename,
   findActiveWordIndex,
   findSegmentForTime,
+  findWordTimingAtCharOffset,
   formatTimestamp,
   isModelBinaryFilename,
   isSupportedMediaFilename,
@@ -495,4 +496,19 @@ test('wordTiming tokenizes bracket tags separately and tracks active word monoto
   assert.equal(findActiveWordIndex(timings, timings[0].startSec + 0.05), 0);
   assert.equal(findActiveWordIndex(timings, timings[3].startSec + 0.05), 3);
   assert.equal(findActiveWordIndex(timings, 25), -1);
+
+  const hitFirst = findWordTimingAtCharOffset(seg.text, timings, 1);
+  assert.equal(hitFirst?.wordIndex, 0);
+  assert.equal(hitFirst?.timing.text, 'سلام');
+
+  const hitTarget = findWordTimingAtCharOffset(seg.text, timings, seg.text.indexOf('امروز') + 2);
+  assert.equal(hitTarget?.wordIndex, 2);
+  assert.equal(hitTarget?.timing.text, 'امروز');
+
+  const hitNearTag = findWordTimingAtCharOffset(seg.text, timings, seg.text.indexOf('00:00:02'));
+  assert.ok(hitNearTag && hitNearTag.timing.startSec >= 10);
+
+  assert.equal(formatTimestamp(Number.POSITIVE_INFINITY), '00:00:00');
+  assert.equal(formatTimestamp(Number.NaN), '00:00:00');
+  assert.equal(formatTimestamp(-4), '00:00:00');
 });

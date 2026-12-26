@@ -417,7 +417,7 @@ export const SettingsModal: React.FC<Props> = ({
                       >
                         تعداد کانکشن همزمان دانلود مدل
                       </label>
-                      <span className="font-mono font-semibold text-sky-600 dark:text-sky-400 tabular-nums">
+                      <span className="font-semibold text-sky-600 dark:text-sky-400 tabular-nums">
                         {downloadConnections} اتصال
                       </span>
                     </div>

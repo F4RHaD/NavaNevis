@@ -6,6 +6,8 @@ export interface DisplayToken {
   kind: 'tag' | 'word' | 'space';
   text: string;
   wordIndex?: number;
+  startOffset: number;
+  endOffset: number;
 }
 
 /**
@@ -23,14 +25,16 @@ export function tokenizeDisplayText(text: string): {
   let match: RegExpExecArray | null;
   while ((match = partRe.exec(text)) !== null) {
     const chunk = match[0];
+    const startOffset = match.index;
+    const endOffset = startOffset + chunk.length;
     if (chunk.startsWith('[') && chunk.endsWith(']')) {
-      tokens.push({ kind: 'tag', text: chunk });
+      tokens.push({ kind: 'tag', text: chunk, startOffset, endOffset });
     } else if (/^\s+$/.test(chunk)) {
-      tokens.push({ kind: 'space', text: chunk });
+      tokens.push({ kind: 'space', text: chunk, startOffset, endOffset });
     } else {
       const idx = spokenWords.length;
       spokenWords.push(chunk);
-      tokens.push({ kind: 'word', text: chunk, wordIndex: idx });
+      tokens.push({ kind: 'word', text: chunk, wordIndex: idx, startOffset, endOffset });
     }
   }
 
@@ -147,4 +151,53 @@ export function findActiveWordIndex(timings: WordTiming[], currentTimeSec: numbe
     }
   }
   return best;
+}
+
+/**
+ * Maps a textarea caret character offset directly to the word timing at (or adjacent to) that offset.
+ * Enables single-click direct editing + instant word-level audio seek & highlight in one action.
+ */
+export function findWordTimingAtCharOffset(
+  text: string,
+  timings: WordTiming[],
+  charOffset: number,
+): { wordIndex: number; timing: WordTiming } | null {
+  if (!text || timings.length === 0) return null;
+  const safeOffset = Math.max(0, Math.min(text.length, charOffset));
+  const { tokens } = tokenizeDisplayText(text);
+
+  // Direct hit on a spoken word (inclusive of word boundaries)
+  for (const tok of tokens) {
+    if (tok.kind === 'word' && tok.wordIndex !== undefined) {
+      if (safeOffset >= tok.startOffset && safeOffset <= tok.endOffset) {
+        const timing = timings[tok.wordIndex];
+        if (timing) {
+          return { wordIndex: tok.wordIndex, timing };
+        }
+      }
+    }
+  }
+
+  // Clicking on whitespace or a tag: resolve to the nearest spoken word token
+  let bestToken: DisplayToken | null = null;
+  let bestDistance = Infinity;
+  for (const tok of tokens) {
+    if (tok.kind !== 'word' || tok.wordIndex === undefined) continue;
+    const dist =
+      safeOffset < tok.startOffset
+        ? tok.startOffset - safeOffset
+        : safeOffset > tok.endOffset
+          ? safeOffset - tok.endOffset
+          : 0;
+    if (dist < bestDistance) {
+      bestDistance = dist;
+      bestToken = tok;
+    }
+  }
+
+  if (bestToken && bestToken.wordIndex !== undefined && timings[bestToken.wordIndex]) {
+    return { wordIndex: bestToken.wordIndex, timing: timings[bestToken.wordIndex] };
+  }
+
+  return null;
 }

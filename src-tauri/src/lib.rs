@@ -367,6 +367,14 @@ async fn save_export_file(
         .map_err(|e| format!("مسیر ذخیره‌سازی نامعتبر است: {e}"))?;
 
     fs::write(&path, &data).map_err(|e| format!("خطا در نوشتن فایل خروجی: {e}"))?;
+
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("explorer")
+            .arg(&path)
+            .spawn();
+    }
+
     Ok(Some(path.to_string_lossy().to_string()))
 }
 

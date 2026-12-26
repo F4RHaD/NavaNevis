@@ -272,25 +272,25 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen transync-canvas flex flex-col text-slate-900 dark:text-zinc-100">
+    <div className="min-h-screen transync-canvas flex flex-col text-slate-900 dark:text-zinc-100 overflow-x-clip">
       <AppContextMenu />
 
       {/* Clean Minimal Single-Row Top Header */}
       <header className="sticky top-0 z-30 border-b border-white/60 dark:border-white/10 bg-white/60 dark:bg-zinc-950/60 backdrop-blur-2xl">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <h1 className="text-lg font-bold tracking-tight text-slate-900 dark:text-white" dir="ltr">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-4">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+            <h1 className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white truncate" dir="ltr">
               Transync
             </h1>
             <span className="text-xs text-slate-500 dark:text-zinc-400 hidden sm:inline">
               ویرایشگر تخصصی GoTranscript فارسی
             </span>
-            <span className="font-mono text-[11px] text-slate-400 dark:text-zinc-500" dir="ltr">
+            <span className="font-mono text-[11px] text-slate-400 dark:text-zinc-500 shrink-0" dir="ltr">
               v{APP_VERSION}
             </span>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               type="button"
               onClick={() => openModalAt('models')}
@@ -320,7 +320,7 @@ export default function App() {
               type="button"
               onClick={() => openModalAt('general')}
               aria-label="تنظیمات و مدیریت مدل‌ها"
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl glass-subtle text-xs font-medium text-slate-800 dark:text-zinc-100 hover:bg-white/80 dark:hover:bg-white/10 transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl glass-subtle text-xs font-medium text-slate-800 dark:text-zinc-100 hover:bg-white/80 dark:hover:bg-white/10 transition-colors whitespace-nowrap"
             >
               <Settings className="w-4 h-4" />
               <span>تنظیمات</span>
@@ -330,7 +330,7 @@ export default function App() {
       </header>
 
       {/* Single Focused Workspace — Never Resets or Loses Media */}
-      <main className="flex-1 px-4 sm:px-6 py-5 max-w-7xl w-full mx-auto">
+      <main className="flex-1 min-w-0 px-3 sm:px-6 py-5 max-w-7xl w-full mx-auto">
         <TranscriptionWorkbench
           isSettingsOpen={settingsOpen}
           segments={segments}
@@ -339,6 +339,7 @@ export default function App() {
           selectedModel={selectedModel}
           isSelectedModelInstalled={isSelectedModelInstalled}
           onOpenModels={() => openModalAt('models')}
+          onOpenStyleSettings={() => openModalAt('general')}
           backend={backend}
           transcriptionLanguage={transcriptionLanguage}
           autoApplyRulesAfterTranscribe={autoApplyRulesAfterTranscribe}

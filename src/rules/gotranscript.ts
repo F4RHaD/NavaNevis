@@ -12,6 +12,7 @@ import {
 } from './persianLexicon';
 import {
   findActiveWordIndex,
+  findWordTimingAtCharOffset,
   resolveSegmentWordTimings,
   tokenizeDisplayText,
 } from './wordTiming';
@@ -19,6 +20,7 @@ import {
 export {
   coalesceWhisperSegmentsIntoParagraphs,
   findActiveWordIndex,
+  findWordTimingAtCharOffset,
   resolveSegmentWordTimings,
   tokenizeDisplayText,
 };
@@ -72,7 +74,10 @@ const KNOWN_TAG_KEYWORDS = [
 ];
 
 export function formatTimestamp(totalSeconds: number): string {
-  const safe = Math.max(0, Math.floor(totalSeconds));
+  if (!Number.isFinite(totalSeconds) || totalSeconds < 0) {
+    return '00:00:00';
+  }
+  const safe = Math.floor(totalSeconds);
   const hours = Math.floor(safe / 3600);
   const minutes = Math.floor((safe % 3600) / 60);
   const seconds = safe % 60;

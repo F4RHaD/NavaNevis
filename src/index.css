@@ -6,8 +6,12 @@
     font-family: 'Vazirmatn', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   }
 
+  button, input, select, textarea, optgroup, option {
+    font-family: inherit;
+  }
+
   code, pre, .font-mono {
-    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-family: 'Vazirmatn', 'JetBrains Mono', 'Segoe UI', system-ui, sans-serif;
     font-variant-numeric: tabular-nums;
   }
 }

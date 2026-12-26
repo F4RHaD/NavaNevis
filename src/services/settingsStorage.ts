@@ -8,7 +8,7 @@ import type {
   TranscriptionOptions,
 } from '../types/transcription';
 
-export const APP_VERSION = '0.4.4';
+export const APP_VERSION = '0.4.5';
 
 export type TranscriptionLanguage = 'fa' | 'auto';
 
@@ -220,7 +220,7 @@ export function loadDraftSegments(fallback: TranscriptSegment[]): TranscriptSegm
       window.localStorage.getItem(LEGACY_DRAFT_SEGMENTS_STORAGE_KEY);
     if (!raw) return fallback;
     const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed) && parsed.length > 0) {
+    if (Array.isArray(parsed)) {
       return (parsed as TranscriptSegment[]).map((seg) => {
         if (seg.pauseAfterSec && seg.pauseAfterSec > 10) {
           const tag = `[pause ${formatLegacyPauseTime(seg.endSec)}]`;
