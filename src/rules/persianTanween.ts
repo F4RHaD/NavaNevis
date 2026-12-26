@@ -286,7 +286,6 @@ const BILINGUAL_ENTITY_PATTERNS: ReadonlyArray< readonly [RegExp, string] > = [
   [new RegExp(`${REG_START}اپ[\\s\\u200c]+استور${REG_END}`, 'gu'), 'App Store'],
   [new RegExp(`${REG_START}چت[\\s\\u200c]*جی[\\s\\u200c]*پی[\\s\\u200c]*تی${REG_END}`, 'gu'), 'ChatGPT'],
   [new RegExp(`${REG_START}اوپن[\\s\\u200c]*ای[\\s\\u200c]*آی${REG_END}`, 'gu'), 'OpenAI'],
-  [new RegExp(`${REG_START}گو[\\s\\u200c]*ترنسکریپت${REG_END}`, 'gu'), 'GoTranscript'],
   [new RegExp(`${REG_START}مک[\\s\\u200c]*بوک${REG_END}`, 'gu'), 'MacBook'],
   [new RegExp(`${REG_START}فیس[\\s\\u200c]*بوک${REG_END}`, 'gu'), 'Facebook'],
   [new RegExp(`${REG_START}واتس[\\s\\u200c]*(?:اپ|آپ)${REG_END}`, 'gu'), 'WhatsApp'],

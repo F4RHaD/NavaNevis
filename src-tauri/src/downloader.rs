@@ -175,8 +175,9 @@ pub async fn start_or_resume_download(
     let meta_path = dir.join(format!("{filename}.part.meta.json"));
 
     let client = reqwest::Client::builder()
-        .user_agent("Transync/0.4.8")
+        .user_agent("Transync/0.4.9")
         .connect_timeout(Duration::from_secs(20))
+        .read_timeout(Duration::from_secs(45))
         .build()
         .map_err(|e| format!("خطا در ساخت کلاینت HTTP: {e}"))?;
 
@@ -326,8 +327,9 @@ pub async fn start_or_resume_download(
         }
     });
 
-    // Launch parallel chunk workers
+    // Launch parallel chunk workers with retry, read timeout, and strict HTTP 206 validation
     let mut handles = Vec::new();
+    let active_conns_u8 = active_conns;
     for chunk in meta.chunks.iter().cloned() {
         if meta.total_bytes > 0 && chunk.current > chunk.end {
             continue;
@@ -342,64 +344,156 @@ pub async fn start_or_resume_download(
         let supports_range = meta.supports_range;
 
         handles.push(tokio::spawn(async move {
-            let mut req = client_c.get(&url_c);
-            if supports_range && chunk.end != u64::MAX {
-                req = req.header(RANGE, format!("bytes={}-{}", chunk.current, chunk.end));
-            }
-            let resp = req
-                .send()
-                .await
-                .map_err(|e| format!("خطا در دریافت قطعه {}: {e}", chunk.index))?;
-            if !resp.status().is_success() && resp.status().as_u16() != 206 {
-                return Err(format!("خطای سرور در قطعه {}: {}", chunk.index, resp.status()));
-            }
-
-            let mut file = OpenOptions::new()
-                .write(true)
-                .open(&part_path_c)
-                .map_err(|e| format!("خطا در باز کردن فایل موقت: {e}"))?;
-            file.seek(SeekFrom::Start(chunk.current))
-                .map_err(|e| format!("خطا در Seek فایل: {e}"))?;
-
+            const MAX_ATTEMPTS: usize = 4;
             let mut offset = chunk.current;
-            let mut since_flush: u64 = 0;
-            let mut stream = resp.bytes_stream();
+            let mut attempt: usize = 0;
 
-            while let Some(item) = stream.next().await {
-                if cancel_c.load(Ordering::Relaxed) {
-                    break;
-                }
-                let bytes = item.map_err(|e| format!("قطع جریان داده: {e}"))?;
-                file.write_all(&bytes)
-                    .map_err(|e| format!("خطا در نوشتن دیسک: {e}"))?;
-                let len = bytes.len() as u64;
-                offset += len;
-                since_flush += len;
-                counter_c.fetch_add(len, Ordering::Relaxed);
-
-                if since_flush >= 512 * 1024 {
-                    since_flush = 0;
-                    if let Ok(mut guard) = meta_shared_c.lock() {
-                        if let Some(c) = guard.chunks.get_mut(chunk.index) {
-                            c.current = offset;
-                        }
-                        if let Ok(json) = serde_json::to_string(&*guard) {
-                            let _ = fs::write(&meta_path_c, json);
-                        }
+            let persist_offset = |val: u64| {
+                if let Ok(mut guard) = meta_shared_c.lock() {
+                    if let Some(c) = guard.chunks.get_mut(chunk.index) {
+                        c.current = val;
+                    }
+                    if let Ok(json) = serde_json::to_string(&*guard) {
+                        let _ = fs::write(&meta_path_c, json);
                     }
                 }
-            }
+            };
 
-            // Persist exact final chunk progress on exit or pause
-            if let Ok(mut guard) = meta_shared_c.lock() {
-                if let Some(c) = guard.chunks.get_mut(chunk.index) {
-                    c.current = offset;
+            loop {
+                if cancel_c.load(Ordering::Relaxed) {
+                    persist_offset(offset);
+                    return Ok::<(), String>(());
                 }
-                if let Ok(json) = serde_json::to_string(&*guard) {
-                    let _ = fs::write(&meta_path_c, json);
+                if chunk.end != u64::MAX && offset > chunk.end {
+                    persist_offset(offset);
+                    return Ok::<(), String>(());
                 }
+
+                let use_range = supports_range && chunk.end != u64::MAX;
+                let strict_206 = use_range && (offset > 0 || active_conns_u8 > 1);
+                let mut req = client_c.get(&url_c);
+                if use_range {
+                    req = req.header(RANGE, format!("bytes={}-{}", offset, chunk.end));
+                }
+
+                let resp = match req.send().await {
+                    Ok(r) => r,
+                    Err(e) => {
+                        attempt += 1;
+                        if attempt >= MAX_ATTEMPTS || cancel_c.load(Ordering::Relaxed) {
+                            persist_offset(offset);
+                            return Err(format!(
+                                "خطا در اتصال برای دریافت قطعه {} پس از {} تلاش: {e}",
+                                chunk.index, attempt
+                            ));
+                        }
+                        let backoff_secs = (1u64 << (attempt - 1)).min(6);
+                        tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
+                        continue;
+                    }
+                };
+
+                let status = resp.status();
+                if strict_206 && status.as_u16() != 206 {
+                    persist_offset(offset);
+                    return Err(format!(
+                        "سرور دانلود تکه‌ای را نپذیرفت (قطعه {}، کد وضعیت {}). برای جلوگیری از خراب شدن فایل، دانلود متوقف شد.",
+                        chunk.index, status
+                    ));
+                }
+                if !status.is_success() && status.as_u16() != 206 {
+                    let retryable = matches!(status.as_u16(), 408 | 429 | 500 | 502 | 503 | 504);
+                    attempt += 1;
+                    if !retryable || attempt >= MAX_ATTEMPTS {
+                        persist_offset(offset);
+                        return Err(format!("خطای سرور در قطعه {}: {}", chunk.index, status));
+                    }
+                    let backoff_secs = (1u64 << (attempt - 1)).min(6);
+                    tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
+                    continue;
+                }
+
+                let mut file = OpenOptions::new()
+                    .write(true)
+                    .open(&part_path_c)
+                    .map_err(|e| format!("خطا در باز کردن فایل موقت: {e}"))?;
+                file.seek(SeekFrom::Start(offset))
+                    .map_err(|e| format!("خطا در Seek فایل: {e}"))?;
+
+                let mut since_flush: u64 = 0;
+                let mut stream = resp.bytes_stream();
+                let mut stream_err: Option<String> = None;
+
+                while let Some(item) = stream.next().await {
+                    if cancel_c.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let bytes = match item {
+                        Ok(b) => b,
+                        Err(e) => {
+                            stream_err = Some(format!("قطع جریان داده یا اتمام زمان انتظار: {e}"));
+                            break;
+                        }
+                    };
+                    let slice = if chunk.end != u64::MAX {
+                        let remaining = chunk.end.saturating_add(1).saturating_sub(offset) as usize;
+                        if remaining == 0 {
+                            break;
+                        }
+                        &bytes[..bytes.len().min(remaining)]
+                    } else {
+                        &bytes[..]
+                    };
+                    if slice.is_empty() {
+                        break;
+                    }
+                    file.write_all(slice)
+                        .map_err(|e| format!("خطا در نوشتن دیسک: {e}"))?;
+                    let len = slice.len() as u64;
+                    offset += len;
+                    since_flush += len;
+                    counter_c.fetch_add(len, Ordering::Relaxed);
+
+                    if since_flush >= 512 * 1024 {
+                        since_flush = 0;
+                        persist_offset(offset);
+                    }
+                }
+
+                persist_offset(offset);
+
+                if cancel_c.load(Ordering::Relaxed) {
+                    return Ok::<(), String>(());
+                }
+                if let Some(err_msg) = stream_err {
+                    attempt += 1;
+                    if attempt >= MAX_ATTEMPTS {
+                        return Err(format!(
+                            "دانلود قطعه {} پس از {} تلاش ناموفق ماند: {err_msg}",
+                            chunk.index, attempt
+                        ));
+                    }
+                    let backoff_secs = (1u64 << (attempt - 1)).min(6);
+                    tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
+                    continue;
+                }
+                if chunk.end != u64::MAX && offset <= chunk.end {
+                    attempt += 1;
+                    if attempt >= MAX_ATTEMPTS {
+                        return Err(format!(
+                            "دانلود قطعه {} ناقص پایان یافت ({} از {} بایت).",
+                            chunk.index,
+                            offset.saturating_sub(chunk.start),
+                            chunk.end.saturating_sub(chunk.start).saturating_add(1)
+                        ));
+                    }
+                    let backoff_secs = (1u64 << (attempt - 1)).min(6);
+                    tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
+                    continue;
+                }
+
+                return Ok::<(), String>(());
             }
-            Ok::<(), String>(())
         }));
     }
 
@@ -484,6 +578,33 @@ pub async fn start_or_resume_download(
             error_message: None,
         },
     );
+
+    // Verify exact expected file size before computing SHA-256
+    if meta.total_bytes > 0 {
+        let actual_len = fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+        if actual_len != meta.total_bytes {
+            let msg = format!(
+                "حجم فایل دانلودشده ناقص است ({actual_len} از {} بایت). لطفاً دانلود را ادامه دهید یا دوباره امتحان کنید.",
+                meta.total_bytes
+            );
+            emit_state(
+                &app,
+                &model_id,
+                ModelRuntimeState {
+                    status: "error".into(),
+                    downloaded_bytes: actual_len,
+                    total_bytes: meta.total_bytes,
+                    speed_bytes_per_sec: 0,
+                    eta_seconds: None,
+                    connections: active_conns,
+                    local_path: None,
+                    verified_sha256: None,
+                    error_message: Some(msg.clone()),
+                },
+            );
+            return Err(msg);
+        }
+    }
 
     let part_path_verify = part_path.clone();
     let actual_sha = tokio::task::spawn_blocking(move || compute_file_sha256(&part_path_verify))

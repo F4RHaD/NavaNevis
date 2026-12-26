@@ -283,7 +283,7 @@ export default function App() {
               Transync
             </h1>
             <span className="text-xs text-slate-500 dark:text-zinc-400 hidden sm:inline">
-              ویرایشگر تخصصی GoTranscript فارسی
+              ویرایشگر تخصصی ترانویسی فارسی
             </span>
             <span className="font-mono text-[11px] text-slate-400 dark:text-zinc-500 shrink-0" dir="ltr">
               v{APP_VERSION}

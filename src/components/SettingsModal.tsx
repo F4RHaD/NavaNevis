@@ -178,10 +178,10 @@ export const SettingsModal: React.FC<Props> = ({
             />
           ) : (
             <>
-              {/* GoTranscript Formatting Rules Section */}
+              {/* Persian Formatting Rules Section */}
               <section className="glass-subtle rounded-xl p-5 space-y-4">
                 <h3 className="text-sm font-semibold text-slate-900 dark:text-zinc-100">
-                  تنظیمات شیوه‌نامه GoTranscript
+                  تنظیمات شیوه‌نامه نگارش فارسی
                 </h3>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

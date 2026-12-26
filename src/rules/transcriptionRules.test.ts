@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   applyColloquialPersianRegister,
   applyFormalPersianRegister,
-  applyGoTranscriptOrthography,
+  applyPersianOrthography,
   applyPersianNumbersAndUnits,
   applyPersianTanween,
   applyRulesToSegments,
@@ -27,7 +27,7 @@ import {
   splitSegmentAtCursor,
   tokenizeDisplayText,
   validateDocumentCompliance,
-} from './gotranscript';
+} from './transcriptionRules';
 import { PERSIAN_MODEL_CATALOG } from '../data/models';
 import { exportTranscriptToDocxBlob } from '../services/docxExport';
 import { extractBridgeErrorMessage } from '../services/desktopBridge';
@@ -93,7 +93,7 @@ test('findSegmentForTime syncs audio timeline position cleanly across gaps and s
 
 test('matchCatalogModel identifies imported models by SHA-256 or Windows/POSIX filename', () => {
   assert.equal(
-    extractBasename('C:\\Users\\Farhad\\Downloads\\ggml-nezamisafa-whisper-persian-v4-q8_0.bin'),
+    extractBasename('C:\\Users\\User\\Downloads\\ggml-nezamisafa-whisper-persian-v4-q8_0.bin'),
     'ggml-nezamisafa-whisper-persian-v4-q8_0.bin',
   );
   const bySha = matchCatalogModel(
@@ -105,7 +105,7 @@ test('matchCatalogModel identifies imported models by SHA-256 or Windows/POSIX f
 
   const byName = matchCatalogModel(
     PERSIAN_MODEL_CATALOG,
-    'C:\\Users\\Farhad\\AppData\\Local\\Transync\\models\\ggml-persian-v3-turbo.bin',
+    'C:\\Users\\User\\AppData\\Local\\Transync\\models\\ggml-persian-v3-turbo.bin',
   );
   assert.equal(byName?.id, 'givia-whisper-v3-turbo-fa-f16');
 
@@ -288,7 +288,7 @@ test('Option-1 Lexicon: separates attached می‌/نمی‌/ها accurately whi
   assert.match(out, /درخت‌های/);
   assert.match(out, /میاد/);
 
-  const ortho = applyGoTranscriptOrthography('خانهٔ من! اینها و آنها می روند و میگفت و میکرد و درختها و مینا تنها میماند.');
+  const ortho = applyPersianOrthography('خانهٔ من! اینها و آنها می روند و میگفت و میکرد و درختها و مینا تنها میماند.');
   assert.equal(ortho.includes('!'), false);
   assert.match(ortho, /خانه‌ی من/);
   assert.match(ortho, /این‌ها و آن‌ها/);
@@ -303,7 +303,7 @@ test('Option-1 Lexicon: separates attached می‌/نمی‌/ها accurately whi
 
 test('Rule 6 & 12: converts parenthesis sound tags to brackets and removes dots in Persian acronyms', () => {
   const input = 'در شبکه بی.بی.سی گفتند (خنده) و (inaudible 00:02:10).';
-  const result = applyGoTranscriptOrthography(input);
+  const result = applyPersianOrthography(input);
   assert.match(result, /بی‌بی‌سی/);
   assert.match(result, /\[خنده\]/);
   assert.match(result, /\[inaudible 00:02:10\]/);
@@ -554,7 +554,7 @@ test('Persian tanween rule adds ـً accurately, preserves existing tanween, and
   assert.equal(out.includes('جداً'), false);
 
   // Orthography must NOT strip tanween (U+064B)
-  const orthoKeep = applyGoTranscriptOrthography('مثلاً من می‌گفتم و حتماً انجام می‌دهم.');
+  const orthoKeep = applyPersianOrthography('مثلاً من می‌گفتم و حتماً انجام می‌دهم.');
   assert.match(orthoKeep, /مثلاً/);
   assert.match(orthoKeep, /حتماً/);
 
@@ -588,7 +588,7 @@ test('Persian tanween rule adds ـً accurately, preserves existing tanween, and
 
 test('normalizeBilingualEnglishTerms converts websites, social media, and spoken domains without touching Persian verbs', () => {
   const input =
-    'در یوتیوب، اینستاگرام، تلگرام، واتس‌اپ، فیس‌بوک، تیک‌تاک، لینکدین، چت جی پی تی و گوترنسکریپت فعال است. آدرس گوگل دات کام است و روی تصویر زوم کنید.';
+    'در یوتیوب، اینستاگرام، تلگرام، واتس‌اپ، فیس‌بوک، تیک‌تاک، لینکدین و چت جی پی تی فعال است. آدرس گوگل دات کام است و روی تصویر زوم کنید.';
   const out = normalizeBilingualEnglishTerms(input);
   assert.match(out, /YouTube/);
   assert.match(out, /Instagram/);
@@ -598,7 +598,6 @@ test('normalizeBilingualEnglishTerms converts websites, social media, and spoken
   assert.match(out, /TikTok/);
   assert.match(out, /LinkedIn/);
   assert.match(out, /ChatGPT/);
-  assert.match(out, /GoTranscript/);
   assert.match(out, /Google\.com/);
   assert.match(out, /زوم کنید/);
 });
@@ -618,4 +617,41 @@ test('extractBridgeErrorMessage preserves Tauri plain-string Rust errors and han
   );
   assert.equal(extractBridgeErrorMessage('   ', 'خطای عمومی'), 'خطای عمومی');
   assert.equal(extractBridgeErrorMessage(null, 'خطای عمومی'), 'خطای عمومی');
+});
+
+test('v0.4.9 text rule regressions: Persian decimals, میدون/میگو nouns, calendar years, and word percentages', () => {
+  const opts: TranscriptionOptions = {
+    timestampPlacement: 'none',
+    timestampCadence: 'speaker_change',
+    applyPersianNumbers: true,
+    thousandsSeparator: '،',
+    applyPersianOrthography: true,
+    applyPersianTanween: true,
+    removeExclamationMarks: true,
+    insertSilenceMarkers: true,
+    autoSplitLongParagraphs: true,
+  };
+  const check = (input: string) =>
+    applyRulesToSegments([{ id: 'r1', startSec: 0, endSec: 5, speaker: 'گوینده', text: input }], opts)[0].text;
+
+  assert.equal(check('۳.۵ درصد'), '۳٫۵ درصد');
+  assert.equal(check('3.5 درصد'), '۳٫۵ درصد');
+  assert.equal(check('۵ درصد'), '۵ درصد');
+  assert.equal(check('5 درصد'), '۵ درصد');
+  assert.equal(check('۵٪'), '۵ درصد');
+  assert.equal(check('میدون و میگو'), 'میدون و میگو');
+  assert.equal(check('میدونی چی میگوید'), 'می‌دونی چی می‌گویید'.replace('می‌گویید', 'می‌گوید'));
+  assert.equal(check('سال ۱۴۰۵'), 'سال ۱۴۰۵');
+  assert.equal(check('در ۱۴۰۵ اتفاق افتاد.'), 'در ۱۴۰۵ اتفاق افتاد.');
+  assert.equal(check('قیمت ۱۴۵۰ تومان و ۲۵۰۰۰ تومان است.'), 'قیمت ۱،۴۵۰ تومان و ۲۵،۰۰۰ تومان است.');
+});
+
+test('v0.4.9 model catalog entries all carry valid 64-character SHA-256 checksums', () => {
+  for (const model of PERSIAN_MODEL_CATALOG) {
+    assert.match(
+      model.sha256,
+      /^[0-9a-f]{64}$/,
+      `Model ${model.id} must have a valid 64-char hex SHA-256`,
+    );
+  }
 });

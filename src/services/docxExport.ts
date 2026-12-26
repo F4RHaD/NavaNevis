@@ -1,5 +1,5 @@
 import { Document, Packer, Paragraph, TextRun } from 'docx';
-import { formatTimestamp } from '../rules/gotranscript';
+import { formatTimestamp } from '../rules/transcriptionRules';
 import type { TimestampPlacement, TranscriptSegment } from '../types/transcription';
 
 const BOLD_TIME_TAG_RE =
@@ -30,11 +30,11 @@ function buildTextRunsWithBoldTags(lineText: string): TextRun[] {
 }
 
 /**
- * Generates a GoTranscript-compliant .docx file:
+ * Generates a clean formatted .docx file:
  * - Supports text-only (`none`), start timestamp (`[00:00:00] Speaker: text`),
  *   or start & end timestamps (`[00:00:00] Speaker: text [00:00:15]`)
  * - All speaker labels, start/end timestamps, and time tags ([pause 00:00:00], [inaudible 00:00:00]) are Bold
- * - Standalone newline [pause HH:MM:SS] lines export as dedicated bold GoTranscript pause paragraphs
+ * - Standalone newline [pause HH:MM:SS] lines export as dedicated bold pause paragraphs
  * - Single space after speaker colon (no tabs)
  * - RTL Persian bidirectional paragraphs
  */

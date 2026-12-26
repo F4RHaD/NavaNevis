@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   Download,
   FolderInput,
@@ -12,7 +13,7 @@ import {
   extractBasename,
   isModelBinaryFilename,
   matchCatalogModel,
-} from '../rules/gotranscript';
+} from '../rules/transcriptionRules';
 import {
   computeBrowserFileSha256,
   deleteInstalledModel,
@@ -510,12 +511,27 @@ export const ModelManagerView: React.FC<Props> = ({
                 </div>
               )}
 
-              {isInstalled && (
-                <div className="flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-400">
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
-                  <span>نصب‌شده و آماده استفاده</span>
-                </div>
-              )}
+              {isInstalled && (() => {
+                const catalogSha = model.sha256.trim().toLowerCase();
+                const hasRealCatalogSha =
+                  catalogSha.length === 64 && /^[0-9a-f]{64}$/.test(catalogSha);
+                const installedSha = state?.verifiedSha256?.trim().toLowerCase() ?? '';
+                const isOutdated =
+                  hasRealCatalogSha && installedSha.length === 64 && installedSha !== catalogSha;
+                return isOutdated ? (
+                  <div className="flex items-start gap-1.5 rounded-lg border border-amber-300/80 dark:border-amber-700/60 bg-amber-50/80 dark:bg-amber-950/35 px-2.5 py-2 text-xs text-amber-900 dark:text-amber-200">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>
+                      نسخه جدیدتر این مدل منتشر شده است؛ برای دریافت نسخه جدید، مدل را حذف و دوباره دانلود کنید.
+                    </span>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-400">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>نصب‌شده و آماده استفاده</span>
+                  </div>
+                );
+              })()}
 
               {state?.status === 'error' && state.errorMessage && (
                 <div className="text-xs text-red-600 dark:text-red-400">{state.errorMessage}</div>

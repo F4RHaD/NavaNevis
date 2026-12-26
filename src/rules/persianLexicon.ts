@@ -19,6 +19,13 @@ const MI_NON_VERB_EXCEPTIONS = new Set([
   'میدانها',
   'میدان‌ها',
   'میدانی',
+  'میدون',
+  'میدونها',
+  'میدون‌ها',
+  'میگو',
+  'میگوها',
+  'میگو‌ها',
+  'میگوی',
   'میزان',
   'میراث',
   'میراثی',
@@ -480,7 +487,7 @@ function ensureChunkWords(seg: TranscriptSegment): WordTiming[] {
 
 /**
  * Coalesces raw short Whisper subtitle segments (typically 2-6s each) into proper
- * GoTranscript paragraphs so text never breaks randomly every chunk AND never dumps
+ * standard paragraphs so text never breaks randomly every chunk AND never dumps
  * 1,000+ words of unpunctuated Persian speech into a single giant paragraph.
  *
  * Breaks paragraphs cleanly on:
@@ -538,7 +545,7 @@ export function coalesceWhisperSegmentsIntoParagraphs(
     const speakerChanged =
       normalizeSpeakerKey(next.speaker) !== normalizeSpeakerKey(current.speaker);
 
-    // 1. Long silence > 10s: GoTranscript [pause HH:MM:SS] + new paragraph
+    // 1. Long silence > 10s: insert [pause HH:MM:SS] + new paragraph
     if (gap > 10) {
       if (insertSilenceMarkers && !/\[pause\s+[0-9۰-۹:]+\]\s*$/i.test(current.text)) {
         const tag = `[pause ${formatSecHhMmSs(current.endSec)}]`;

@@ -209,9 +209,9 @@ function formatPersianThousands(asciiDigits: string, separator = '،'): string {
 }
 
 /**
- * Rule 16 & 17 (GoTranscript Persian PDF):
+ * Rule 16 & 17 (Persian formatting style guide):
  * - Percentages -> digits + " درصد"
- * - Times, dates, addresses, decimals, hyphenated codes -> Persian digits
+ * - Times, dates, addresses, decimals, hyphenated codes, years -> Persian digits
  * - Standalone numbers < 10 -> Persian words ("یک".."نه")
  * - Numbers >= 10 -> Persian digits with configurable thousands separator when >= 1000
  */
@@ -239,7 +239,7 @@ export function applyPersianNumbersAndUnits(
   );
 
   working = working.replace(
-    /([0-9۰-۹٠-٩]+(?:[.,٫][0-9۰-۹٠-٩]+)?)\s*[%٪]/g,
+    /([0-9۰-۹٠-٩]+(?:[.,٫][0-9۰-۹٠-٩]+)?)\s*(?:[%٪]|درصد(?![\p{L}\u200c]))/gu,
     (_m, numRaw: string) => {
       const ascii = toAsciiDigits(numRaw).replace(/[.,]/g, '٫');
       return stash(`${toPersianDigits(ascii)} درصد`);
@@ -254,6 +254,12 @@ export function applyPersianNumbersAndUnits(
   working = working.replace(
     /(?<![\p{L}\p{N}])([0-9۰-۹٠-٩]{1,2}:[0-9۰-۹٠-٩]{2}(?::[0-9۰-۹٠-٩]{2})?)(?![\p{L}\p{N}])/gu,
     (match) => stash(toPersianDigits(toAsciiDigits(match))),
+  );
+
+  // Protect explicit calendar year expressions (e.g. "سال ۱۴۰۵", "متولد ۱۳۷۵") from thousands separators
+  working = working.replace(
+    /((?:سال(?:[\u200c\s]*(?:های|‌های|ی))?|متولد|تولد|دهه[\u200c\s]?ی?|اوایل|اواسط|اواخر)\s+)([12۱۲][0-9۰-۹٠-٩]{3})(?![0-9۰-۹٠-٩])/gu,
+    (_m, label: string, year: string) => `${label}${stash(toPersianDigits(toAsciiDigits(year)))}`,
   );
 
   working = working.replace(
@@ -280,18 +286,35 @@ export function applyPersianNumbersAndUnits(
     (match) => stash(toPersianDigits(toAsciiDigits(match).replace(/\./g, '٫'))),
   );
 
-  working = working.replace(/(^|[^\p{L}\p{N}_])([0-9۰-۹٠-٩]+)(?=[^\p{L}\p{N}_]|$)/gu, (match, prefix: string, numStr: string) => {
-    const ascii = toAsciiDigits(numStr);
-    if (ascii.length > 1 && ascii.startsWith('0')) {
-      return `${prefix}${toPersianDigits(ascii)}`;
-    }
-    const n = Number(ascii);
-    if (!Number.isFinite(n)) return match;
-    if (n >= 0 && n < 10) {
-      return `${prefix}${UNDER_TEN_WORDS[n]}`;
-    }
-    return `${prefix}${formatPersianThousands(ascii, thousandsSeparator)}`;
-  });
+  working = working.replace(
+    /(^|[^\p{L}\p{N}_])([0-9۰-۹٠-٩]+)(?=[^\p{L}\p{N}_]|$)/gu,
+    (match, prefix: string, numStr: string, offset: number, full: string) => {
+      const ascii = toAsciiDigits(numStr);
+      if (ascii.length > 1 && ascii.startsWith('0')) {
+        return `${prefix}${toPersianDigits(ascii)}`;
+      }
+      const n = Number(ascii);
+      if (!Number.isFinite(n)) return match;
+      if (n >= 0 && n < 10) {
+        return `${prefix}${UNDER_TEN_WORDS[n]}`;
+      }
+      // Bare 4-digit Persian/Gregorian calendar years stay ungrouped unless followed by a currency/quantity unit
+      if (
+        ascii.length === 4 &&
+        ((n >= 1300 && n <= 1499) || (n >= 1900 && n <= 2099))
+      ) {
+        const trailing = full.slice(offset + match.length);
+        const followedByUnit =
+          /^\s*(?:تومان|تومن|ریال|دلار|یورو|درهم|پوند|نفر|کیلومتر|متر|گرم|کیلو|لیتر|صفحه|کلمه|واژه|مورد|عدد|تا|بار|دفعه)/u.test(
+            trailing,
+          );
+        if (!followedByUnit) {
+          return `${prefix}${toPersianDigits(ascii)}`;
+        }
+      }
+      return `${prefix}${formatPersianThousands(ascii, thousandsSeparator)}`;
+    },
+  );
 
   return working.replace(/\uE000TOK(\d+)\uE001/g, (_m, idxStr: string) => {
     return protectedTokens[Number(idxStr)] ?? '';
@@ -299,17 +322,16 @@ export function applyPersianNumbersAndUnits(
 }
 
 /**
- * Applies high-precision (>98%) deterministic GoTranscript Persian orthography & punctuation rules:
+ * Applies high-precision (>98%) deterministic Persian orthography & punctuation rules:
  * - No exclamation marks ("!")
- * - Never use () instead of [] for known GoTranscript sound/time tags
- * - Acronyms without dots using ZWNJ (بی.بی.سی -> بی‌بی‌سی)
+ * - Never use () instead of [] for known sound/time tags
+ * - Acronyms without dots using ZWNJ (بی.بی.سی -> بی‌بی‌سی), without touching Persian decimals (۳.۵)
  * - "هٔ" / "ۀ" -> "ه‌ی" (خانه‌ی من)
  * - ZWNJ after spaced "می"/"نمی", before spaced "ها"/"های", before "تر"/"ترین" (with exceptions)
  * - Unambiguous closed-set plural pronouns: "اینها"/"آنها" -> "این‌ها"/"آن‌ها"
- *   (Intentionally skips open-class attached "می..." / "...ها" like "مینا" or "تنها" which require lexicon/AI.)
  * - Straight quotes -> Persian guillemets «...»
  */
-export function applyGoTranscriptOrthography(text: string): string {
+export function applyPersianOrthography(text: string): string {
   let out = text.replace(/\r\n/g, '\n');
 
   out = out
@@ -333,7 +355,11 @@ export function applyGoTranscriptOrthography(text: string): string {
     out = out.replace(re, '[$1]');
   }
 
-  out = out.replace(/([\u0600-\u06FF]{1,3})\.(?=[\u0600-\u06FF]{1,3}(?:\.|$|\s))/g, '$1\u200c');
+  // Match Persian LETTERS only (never Arabic/Persian digits like ۳.۵)
+  out = out.replace(
+    /([\u0621-\u064A\u067E\u0686\u0698\u06A9\u06AF\u06CC]{1,3})\.(?=[\u0621-\u064A\u067E\u0686\u0698\u06A9\u06AF\u06CC]{1,3}(?:\.|$|\s))/g,
+    '$1\u200c',
+  );
 
   // Unambiguous closed-set demonstrative plurals: اینها -> این‌ها , آنها -> آن‌ها
   out = out.replace(
@@ -889,7 +915,7 @@ export function applyTransformToTextSelection(
 }
 
 /**
- * Applies deterministic GoTranscript rules without automatic 500-char slicing
+ * Applies deterministic formatting rules without automatic 500-char slicing
  * so no speech text is ever lost or cut mid-sentence.
  */
 export function applyRulesToSegments(
@@ -906,7 +932,7 @@ export function applyRulesToSegments(
     let text = seg.text;
 
     if (options.applyPersianOrthography) {
-      text = applyGoTranscriptOrthography(text);
+      text = applyPersianOrthography(text);
     }
     if (options.applyPersianTanween ?? true) {
       text = applyPersianTanween(text);

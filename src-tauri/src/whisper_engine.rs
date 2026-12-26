@@ -215,7 +215,7 @@ fn compute_rms(samples: &[f32]) -> f32 {
 }
 
 #[cfg(any(feature = "whisper-cpu", feature = "whisper-vulkan", feature = "whisper-cuda"))]
-const BILINGUAL_INITIAL_PROMPT: &str = "متن دوزبانه فارسی و انگلیسی. مثلاً، حتماً، دقیقاً، کاملاً. YouTube, Instagram, Google, Telegram, WhatsApp, Facebook, LinkedIn, TikTok, GitHub, ChatGPT, GoTranscript, example.com. English stays in English: Is that you?";
+const BILINGUAL_INITIAL_PROMPT: &str = "متن دوزبانه فارسی و انگلیسی. مثلاً، حتماً، دقیقاً، کاملاً. YouTube, Instagram, Google, Telegram, WhatsApp, Facebook, LinkedIn, TikTok, GitHub, ChatGPT, example.com. English stays in English: Is that you?";
 
 #[cfg(any(feature = "whisper-cpu", feature = "whisper-vulkan", feature = "whisper-cuda"))]
 fn is_auto_language(language: &str) -> bool {
@@ -282,6 +282,36 @@ fn format_hhmmss(sec: f64) -> String {
 }
 
 #[cfg(any(feature = "whisper-cpu", feature = "whisper-vulkan", feature = "whisper-cuda"))]
+fn drain_valid_utf8(buf: &mut Vec<u8>) -> String {
+    let mut out = String::new();
+    loop {
+        match std::str::from_utf8(buf) {
+            Ok(valid) => {
+                out.push_str(valid);
+                buf.clear();
+                break;
+            }
+            Err(err) => {
+                let valid_up_to = err.valid_up_to();
+                if valid_up_to > 0 {
+                    if let Ok(valid) = std::str::from_utf8(&buf[..valid_up_to]) {
+                        out.push_str(valid);
+                    }
+                    buf.drain(..valid_up_to);
+                }
+                match err.error_len() {
+                    None => break,
+                    Some(bad_len) => {
+                        buf.drain(..bad_len);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(any(feature = "whisper-cpu", feature = "whisper-vulkan", feature = "whisper-cuda"))]
 fn run_whisper_pass<F>(
     state: &mut WhisperState,
     samples: &[f32],
@@ -298,11 +328,8 @@ where
 
     let bilingual_auto = is_auto_language(language);
 
-    // BeamSearch drastically improves Persian lexical accuracy (e.g. idioms) over Greedy
-    let mut params = FullParams::new(SamplingStrategy::BeamSearch {
-        beam_size: 5,
-        patience: -1.0,
-    });
+    // Greedy decoding avoids beam-search repetition loops on music/silence and matches givia's recommendation
+    let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
     if bilingual_auto {
         params.set_language(None);
         if use_bilingual_prompt {
@@ -318,17 +345,18 @@ where
         .clamp(1, 8) as i32;
     params.set_n_threads(threads);
 
-    // Deterministic decoding (no high-temp random resampling that garbles Persian words).
-    // In bilingual auto mode, disable cross-chunk prompt lock so English sentences switch script immediately.
+    // Enable standard temperature fallback (0.0 -> +0.2) and proper entropy_thold direction
+    // (lower entropy = more repetition, so recovery uses 2.0 rather than >3.47).
     params.set_no_context(relax_thresholds || bilingual_auto);
     params.set_split_on_word(true);
     params.set_max_len(0);
     params.set_suppress_blank(true);
     params.set_translate(false);
-    params.set_temperature_inc(0.0);
-    params.set_no_speech_thold(if relax_thresholds { 0.99 } else { 0.95 });
-    params.set_logprob_thold(if relax_thresholds { -3.0 } else { -2.2 });
-    params.set_entropy_thold(if relax_thresholds { 3.5 } else { 3.0 });
+    params.set_temperature(0.0);
+    params.set_temperature_inc(0.2);
+    params.set_no_speech_thold(if relax_thresholds { 0.99 } else { 0.90 });
+    params.set_logprob_thold(if relax_thresholds { -3.0 } else { -1.5 });
+    params.set_entropy_thold(if relax_thresholds { 2.0 } else { 2.4 });
     params.set_token_timestamps(true);
     params.set_print_special(false);
     params.set_print_progress(false);
@@ -380,23 +408,27 @@ where
 
         let mut words: Vec<WordTiming> = Vec::new();
         let n_tokens = state.full_n_tokens(i).unwrap_or(0);
+        let mut pending_bytes: Vec<u8> = Vec::new();
         let mut cur_word = String::new();
         let mut cur_t0: Option<f64> = None;
         let mut cur_t1 = rel_t0;
-        let mut utf8_ok = true;
 
         for j in 0..n_tokens {
-            let tok_text = match state.full_get_token_text(i, j) {
-                Ok(s) => s,
-                Err(_) => {
-                    utf8_ok = false;
-                    break;
-                }
+            let tok_bytes = match state.full_get_token_bytes(i, j) {
+                Ok(b) => b,
+                Err(_) => continue,
             };
-            if (tok_text.starts_with("[_") && tok_text.ends_with(']'))
-                || (tok_text.starts_with("<|") && tok_text.ends_with("|>"))
-            {
+            if tok_bytes.is_empty() {
                 continue;
+            }
+            if pending_bytes.is_empty() {
+                if let Ok(tok_str) = std::str::from_utf8(&tok_bytes) {
+                    if (tok_str.starts_with("[_") && tok_str.ends_with(']'))
+                        || (tok_str.starts_with("<|") && tok_str.ends_with("|>"))
+                    {
+                        continue;
+                    }
+                }
             }
             let tok_data = match state.full_get_token_data(i, j) {
                 Ok(d) => d,
@@ -404,38 +436,51 @@ where
             };
             let w_t0 = (tok_data.t0.max(0) as f64) / 100.0;
             let w_t1 = (tok_data.t1.max(tok_data.t0).max(0) as f64) / 100.0;
-            let starts_new = tok_text.starts_with(char::is_whitespace);
-            let piece = tok_text.trim();
-            if piece.is_empty() {
+
+            pending_bytes.extend_from_slice(&tok_bytes);
+            let decoded = drain_valid_utf8(&mut pending_bytes);
+            if decoded.is_empty() {
+                if cur_t0.is_none() {
+                    cur_t0 = Some(w_t0);
+                }
+                cur_t1 = w_t1.max(cur_t0.unwrap_or(w_t0) + 0.05);
                 continue;
             }
-            if starts_new && !cur_word.is_empty() {
-                let ws = cur_t0.unwrap_or(rel_t0);
-                words.push(WordTiming {
-                    text: cur_word.clone(),
-                    start_sec: offset_sec + ws,
-                    end_sec: offset_sec + cur_t1.max(ws + 0.05),
-                });
-                cur_word.clear();
-                cur_t0 = None;
+
+            let mut started_with_ws = false;
+            for (c_idx, ch) in decoded.chars().enumerate() {
+                if ch.is_whitespace() {
+                    if c_idx == 0 {
+                        started_with_ws = true;
+                    }
+                    if !cur_word.is_empty() {
+                        let ws = cur_t0.unwrap_or(rel_t0);
+                        words.push(WordTiming {
+                            text: cur_word.clone(),
+                            start_sec: offset_sec + ws,
+                            end_sec: offset_sec + cur_t1.max(ws + 0.05),
+                        });
+                        cur_word.clear();
+                        cur_t0 = None;
+                    }
+                } else {
+                    if cur_t0.is_none() {
+                        cur_t0 = Some(w_t0);
+                    }
+                    cur_t1 = w_t1.max(cur_t0.unwrap_or(w_t0) + 0.05);
+                    cur_word.push(ch);
+                }
             }
-            if cur_t0.is_none() {
-                cur_t0 = Some(w_t0);
-            }
-            cur_t1 = w_t1.max(cur_t0.unwrap_or(w_t0) + 0.05);
-            cur_word.push_str(piece);
+            let _ = started_with_ws;
         }
 
-        if utf8_ok && !cur_word.is_empty() {
+        if !cur_word.is_empty() {
             let ws = cur_t0.unwrap_or(rel_t0);
             words.push(WordTiming {
                 text: cur_word,
                 start_sec: offset_sec + ws,
                 end_sec: offset_sec + cur_t1.max(ws + 0.05),
             });
-        }
-        if !utf8_ok {
-            words.clear();
         }
 
         let abs_t0 = offset_sec + rel_t0;

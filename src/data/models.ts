@@ -8,13 +8,13 @@ export const PERSIAN_MODEL_CATALOG: ModelSpec[] = [
     filename: 'ggml-persian-v3-turbo.bin',
     format: 'ggml',
     quantization: 'F16',
-    sizeBytes: 1_620_000_000,
+    sizeBytes: 1_624_555_275,
     sizeLabel: '1.51 GB',
     minVramGb: 2,
     recommendedFor: 'مدل سریع و محاوره‌پسند فارسی برای استفاده عمومی روی همه سیستم‌ها',
     downloadUrl:
       'https://huggingface.co/givia/whisper-large-v3-turbo-persian/resolve/main/ggml-persian-v3-turbo.bin',
-    sha256: 'verify-on-import-or-manifest',
+    sha256: 'bca7276dbf3be1a99dd4d40e4fa91b0d2de1ebca54abdb61084d103c19dd7c83',
     notes:
       'نسخه اصلی بدون افت دقت مدل فارسی givia؛ بسیار سریع، محاوره‌پسند (نمی‌دونم، میشه) و بدون توهم روی سکوت و موسیقی.',
   },
@@ -48,7 +48,7 @@ export const PERSIAN_MODEL_CATALOG: ModelSpec[] = [
     recommendedFor: 'مدل رسمی سریع OpenAI برای فایل‌های دوزبانه (فارسی + اصطلاحات انگلیسی)',
     downloadUrl:
       'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin',
-    sha256: '1fc70f774d38eb169993ac391eea357ef7c88757ef72ee5943879b7e8e2bc69',
+    sha256: '1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69',
     notes:
       'نسخه اصلی رسمی OpenAI Large-v3-Turbo با سرعت بالا و پشتیبانی قوی از لغات فنی انگلیسی و اصطلاحات تخصصی.',
   },
