@@ -28,12 +28,22 @@ pub struct HardwareCapabilities {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct WordTiming {
+    pub text: String,
+    pub start_sec: f64,
+    pub end_sec: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LiveSegment {
     pub id: String,
     pub start_sec: f64,
     pub end_sec: f64,
     pub speaker: String,
     pub text: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub words: Vec<WordTiming>,
 }
 
 pub fn detect_hardware() -> HardwareCapabilities {
@@ -128,12 +138,17 @@ where
         .clamp(1, 8) as i32;
     params.set_n_threads(threads);
 
-    // Prevent context drift / mid-sentence skips across 30-second decoder window boundaries
+    // Prevent dropped segments: enable temperature fallback and relax silence/logprob rejection thresholds
     params.set_no_context(true);
     params.set_split_on_word(true);
+    params.set_max_len(0);
     params.set_suppress_blank(false);
     params.set_translate(false);
-    params.set_temperature_inc(0.0);
+    params.set_temperature_inc(0.2);
+    params.set_no_speech_thold(0.90);
+    params.set_logprob_thold(-1.5);
+    params.set_entropy_thold(2.8);
+    params.set_token_timestamps(true);
     params.set_print_special(false);
     params.set_print_progress(false);
     params.set_print_realtime(false);
@@ -161,18 +176,81 @@ where
         let text = state
             .full_get_segment_text(i)
             .map_err(|e| format!("خطا در خواندن متن سگمنت {i}: {e}"))?;
-        let t0 = state.full_get_segment_t0(i).unwrap_or(0) as f64 / 100.0;
-        let t1 = state.full_get_segment_t1(i).unwrap_or(0) as f64 / 100.0;
+        let t0 = (state.full_get_segment_t0(i).unwrap_or(0).max(0) as f64) / 100.0;
+        let t1 = (state.full_get_segment_t1(i).unwrap_or(0).max(0) as f64) / 100.0;
         let trimmed = text.trim();
-        if !trimmed.is_empty() {
-            out.push(LiveSegment {
-                id: format!("seg_{}", i + 1),
-                start_sec: t0,
-                end_sec: t1.max(t0 + 0.2),
-                speaker: "گوینده".into(),
-                text: trimmed.to_string(),
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        let mut words: Vec<WordTiming> = Vec::new();
+        let n_tokens = state.full_n_tokens(i).unwrap_or(0);
+        let mut cur_word = String::new();
+        let mut cur_t0: Option<f64> = None;
+        let mut cur_t1 = t0;
+        let mut utf8_ok = true;
+
+        for j in 0..n_tokens {
+            let tok_text = match state.full_get_token_text(i, j) {
+                Ok(s) => s,
+                Err(_) => {
+                    utf8_ok = false;
+                    break;
+                }
+            };
+            if (tok_text.starts_with("[_") && tok_text.ends_with(']'))
+                || (tok_text.starts_with("<|") && tok_text.ends_with("|>"))
+            {
+                continue;
+            }
+            let tok_data = match state.full_get_token_data(i, j) {
+                Ok(d) => d,
+                Err(_) => continue,
+            };
+            let w_t0 = (tok_data.t0.max(0) as f64) / 100.0;
+            let w_t1 = (tok_data.t1.max(tok_data.t0).max(0) as f64) / 100.0;
+            let starts_new = tok_text.starts_with(char::is_whitespace);
+            let piece = tok_text.trim();
+            if piece.is_empty() {
+                continue;
+            }
+            if starts_new && !cur_word.is_empty() {
+                let ws = cur_t0.unwrap_or(t0);
+                words.push(WordTiming {
+                    text: cur_word.clone(),
+                    start_sec: ws,
+                    end_sec: cur_t1.max(ws + 0.05),
+                });
+                cur_word.clear();
+                cur_t0 = None;
+            }
+            if cur_t0.is_none() {
+                cur_t0 = Some(w_t0);
+            }
+            cur_t1 = w_t1.max(cur_t0.unwrap_or(w_t0) + 0.05);
+            cur_word.push_str(piece);
+        }
+
+        if utf8_ok && !cur_word.is_empty() {
+            let ws = cur_t0.unwrap_or(t0);
+            words.push(WordTiming {
+                text: cur_word,
+                start_sec: ws,
+                end_sec: cur_t1.max(ws + 0.05),
             });
         }
+        if !utf8_ok {
+            words.clear();
+        }
+
+        out.push(LiveSegment {
+            id: format!("seg_{}", i + 1),
+            start_sec: t0,
+            end_sec: t1.max(t0 + 0.2),
+            speaker: "گوینده".into(),
+            text: trimmed.to_string(),
+            words,
+        });
     }
 
     Ok(out)

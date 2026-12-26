@@ -58,13 +58,14 @@ fn is_already_16k_mono_pcm_wav(input_path: &Path) -> bool {
 /// Converts any audio or video file (mp4, mkv, webm, mov, mp3, m4a, ogg, flac, wav)
 /// into 16kHz mono 16-bit PCM WAV required by whisper.cpp.
 pub fn extract_wav_16k_mono(input_path: &Path, output_wav: &Path) -> Result<(), String> {
-    if is_already_16k_mono_pcm_wav(input_path) {
+    let ffmpeg_bin = find_ffmpeg_binary();
+    if ffmpeg_bin.is_none() && is_already_16k_mono_pcm_wav(input_path) {
         fs::copy(input_path, output_wav)
             .map_err(|e| format!("خطا در آماده سازی فایل WAV: {e}"))?;
         return Ok(());
     }
 
-    let ffmpeg = find_ffmpeg_binary().ok_or_else(|| {
+    let ffmpeg = ffmpeg_bin.ok_or_else(|| {
         "فایل اجرایی FFmpeg یافت نشد. برای تبدیل فایل‌های MP3/MP4/MKV لطفاً FFmpeg را نصب یا کنار برنامه قرار دهید (یا فایل WAV 16kHz استفاده کنید).".to_string()
     })?;
 
@@ -74,6 +75,8 @@ pub fn extract_wav_16k_mono(input_path: &Path, output_wav: &Path) -> Result<(), 
         "-i",
         input_path.to_str().unwrap_or(""),
         "-vn",
+        "-af",
+        "highpass=f=60,dynaudnorm=f=150:g=15:p=0.9",
         "-acodec",
         "pcm_s16le",
         "-ar",

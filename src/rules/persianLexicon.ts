@@ -1,4 +1,5 @@
-import type { TranscriptSegment } from '../types/transcription';
+import type { TranscriptSegment, WordTiming } from '../types/transcription';
+import { buildProportionalWordTimings, tokenizeDisplayText } from './wordTiming';
 
 const PERSIAN_LETTERS =
   '\u0622\u0627\u0628\u067e\u062a\u062b\u062c\u0686\u062d\u062e\u062f\u0630\u0631\u0632\u0698\u0633-\u063a\u0641\u0642\u06a9\u06af\u0644-\u0648\u06cc\u0621\u0626';
@@ -472,14 +473,22 @@ function formatSecHhMmSs(totalSeconds: number): string {
   return `${h}:${m}:${s}`;
 }
 
+function ensureChunkWords(seg: TranscriptSegment): WordTiming[] {
+  if (seg.words && seg.words.length > 0) return seg.words;
+  return buildProportionalWordTimings(seg.text, seg.startSec, seg.endSec);
+}
+
 /**
- * Coalesces raw short Whisper subtitle segments (typically 2-5s each) into proper
- * GoTranscript paragraphs so text NEVER breaks mid-sentence at arbitrary Whisper chunks.
+ * Coalesces raw short Whisper subtitle segments (typically 2-6s each) into proper
+ * GoTranscript paragraphs so text never breaks randomly every chunk AND never dumps
+ * 1,000+ words of unpunctuated Persian speech into a single giant paragraph.
  *
- * Only starts a new paragraph when:
- * 1) Speaker changes, OR
- * 2) Silence gap >= 3.5s (inserting editable `[pause HH:MM:SS]` when gap > 10s), OR
- * 3) Sentence ends with `[.؟…]` once the paragraph is in the ~380-500 char target window.
+ * Breaks paragraphs cleanly on:
+ * 1) Silence > 10s (appends editable `[pause HH:MM:SS]`)
+ * 2) Speaker change or clear silence gap (>= 2.2s after >= 120 chars, or >= 3.5s anytime)
+ * 3) Sentence punctuation `[.؟…!]` inside `[340..500]`
+ * 4) Breath pause (`>= 0.45s`) or clause comma `[،؛:]` inside `[350..500]` when Whisper omits periods
+ * 5) Clean Whisper chunk boundary near `430..500` chars for nonstop unpunctuated speech
  */
 export function coalesceWhisperSegmentsIntoParagraphs(
   segments: TranscriptSegment[],
@@ -492,22 +501,38 @@ export function coalesceWhisperSegmentsIntoParagraphs(
   },
 ): TranscriptSegment[] {
   const cleaned = segments
-    .map((s) => ({ ...s, text: s.text.trim() }))
-    .filter((s) => s.text.length > 0);
-  if (cleaned.length <= 1) return cleaned.length > 0 ? cleaned : segments;
+    .map((s) => {
+      const trimmed = s.text.trim();
+      if (!trimmed) return null;
+      return {
+        ...s,
+        text: trimmed,
+        words: ensureChunkWords({ ...s, text: trimmed }),
+      };
+    })
+    .filter((s): s is TranscriptSegment & { words: WordTiming[] } => s !== null);
+
+  if (cleaned.length === 0) return segments;
+  if (cleaned.length === 1) {
+    const single = cleaned[0];
+    return options?.autoSplitLongParagraphs === false
+      ? [single]
+      : splitSegmentAtSentenceBoundaries(single, options?.minTargetChars ?? 350, options?.maxTargetChars ?? 500);
+  }
 
   const insertSilenceMarkers = options?.insertSilenceMarkers ?? true;
   const autoSplitLongParagraphs = options?.autoSplitLongParagraphs ?? true;
   const silenceBreakSec = options?.silenceBreakSec ?? 3.5;
-  const minTargetChars = options?.minTargetChars ?? 380;
+  const minTargetChars = options?.minTargetChars ?? 350;
   const maxTargetChars = options?.maxTargetChars ?? 500;
 
   const out: TranscriptSegment[] = [];
-  let current: TranscriptSegment = { ...cleaned[0] };
+  let current: TranscriptSegment = { ...cleaned[0], words: [...cleaned[0].words] };
 
   for (let i = 1; i < cleaned.length; i++) {
     const next = cleaned[i];
     const nextText = next.text;
+    const nextWords = next.words;
 
     const gap = Math.max(0, next.startSec - current.endSec);
     const speakerChanged =
@@ -520,51 +545,116 @@ export function coalesceWhisperSegmentsIntoParagraphs(
         current.text = current.text ? `${current.text}\n${tag}` : tag;
       }
       out.push(current);
-      current = { ...next, text: nextText };
+      current = { ...next, words: [...nextWords] };
       continue;
     }
 
-    // 2. Speaker change or noticeable pause (>= 3.5s) -> new paragraph
-    if (speakerChanged || gap >= silenceBreakSec) {
-      out.push(current);
-      current = { ...next, text: nextText };
-      continue;
-    }
-
-    // 3. Sentence-end paragraph break inside 380..500 target range
     const curTrim = current.text.trim();
-    const endsSentence = /[.؟…]+$/.test(curTrim);
-    if (autoSplitLongParagraphs && endsSentence) {
+
+    // 2. Speaker change or clear pause
+    if (
+      speakerChanged ||
+      gap >= silenceBreakSec ||
+      (gap >= 2.2 && curTrim.length >= 120)
+    ) {
+      out.push(current);
+      current = { ...next, words: [...nextWords] };
+      continue;
+    }
+
+    // 3. Automatic paragraph boundary detection inside target range
+    if (autoSplitLongParagraphs) {
       const combinedLen = curTrim.length + 1 + nextText.length;
-      if (curTrim.length >= minTargetChars || (curTrim.length >= 250 && combinedLen > maxTargetChars)) {
+      const endsSentence = /[.؟…!]+$/.test(curTrim);
+      const endsClause = /[،؛:]+$/.test(curTrim);
+
+      const breakOnSentence =
+        endsSentence &&
+        (curTrim.length >= minTargetChars ||
+          (curTrim.length >= 220 && combinedLen > maxTargetChars));
+      const breakOnBreathOrClause =
+        curTrim.length >= minTargetChars && (gap >= 0.45 || endsClause);
+      const breakAtTargetCap =
+        curTrim.length >= 430 || (curTrim.length >= 300 && combinedLen > maxTargetChars);
+
+      if (breakOnSentence || breakOnBreathOrClause || breakAtTargetCap) {
         out.push(current);
-        current = { ...next, text: nextText };
+        current = { ...next, words: [...nextWords] };
         continue;
       }
     }
 
-    // Otherwise merge continuously into the current paragraph!
+    // Merge continuously into current paragraph, keeping per-word timestamps intact
     current = {
       ...current,
       endSec: Math.max(current.endSec, next.endSec),
       text: current.text ? `${current.text} ${nextText}` : nextText,
+      words: [...(current.words ?? []), ...nextWords],
     };
   }
 
   out.push(current);
-  return out.map((seg, idx) => ({
+
+  const normalized = out.map((seg, idx) => ({
     ...seg,
     id: seg.id || `para_${idx + 1}`,
   }));
+
+  if (!autoSplitLongParagraphs) {
+    return normalized;
+  }
+
+  const finalOut: TranscriptSegment[] = [];
+  for (const seg of normalized) {
+    if (!seg.isLyrics && seg.text.length > maxTargetChars) {
+      finalOut.push(...splitSegmentAtSentenceBoundaries(seg, minTargetChars, maxTargetChars));
+    } else {
+      finalOut.push(seg);
+    }
+  }
+  return finalOut;
+}
+
+function findBoundaryCandidates(text: string, regex: RegExp): number[] {
+  const candidates: number[] = [];
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(text)) !== null) {
+    const splitEnd = match.index + match[0].length;
+    if (splitEnd > 80 && text.length - splitEnd > 10) {
+      candidates.push(splitEnd);
+    }
+  }
+  return candidates;
+}
+
+function pickBestSplitIndex(
+  remaining: string,
+  candidates: number[],
+  minTargetLen: number,
+  maxLen: number,
+): number | undefined {
+  const inWindow = candidates.filter((idx) => idx >= minTargetLen && idx <= maxLen);
+  if (inWindow.length > 0) return inWindow[inWindow.length - 1];
+
+  const beforeMax = candidates.filter((idx) => idx >= 220 && idx <= maxLen);
+  if (beforeMax.length > 0) return beforeMax[beforeMax.length - 1];
+
+  const slightlyAfter = candidates.find((idx) => idx > maxLen && idx <= maxLen + 60);
+  if (slightlyAfter !== undefined) return slightlyAfter;
+
+  void remaining;
+  return undefined;
 }
 
 /**
- * Splits a paragraph exceeding `maxLen` (500 chars) strictly at sentence-ending punctuation
- * (`.`, `؟`, `…`) falling in the `[minTargetLen..maxLen]` window (default 380..500 chars).
+ * Splits a paragraph exceeding `maxLen` (500 chars):
+ * 1) Prefers sentence-ending punctuation (`.`, `؟`, `…`) in `[350..500]`
+ * 2) Falls back cleanly to clause punctuation (`،؛:`), Persian discourse connectors,
+ *    or word spaces when Whisper produces unpunctuated continuous speech — never cutting mid-word.
  */
 export function splitSegmentAtSentenceBoundaries(
   seg: TranscriptSegment,
-  minTargetLen = 380,
+  minTargetLen = 350,
   maxLen = 500,
 ): TranscriptSegment[] {
   if (seg.isLyrics || seg.text.length <= maxLen) {
@@ -580,28 +670,47 @@ export function splitSegmentAtSentenceBoundaries(
   let remaining = fullText;
 
   while (remaining.length > maxLen) {
-    const candidateIndices: number[] = [];
-    const boundaryRe = /[.؟…]+(?=\s+)/g;
-    let match: RegExpExecArray | null;
-    while ((match = boundaryRe.exec(remaining)) !== null) {
-      const splitEnd = match.index + match[0].length;
-      if (splitEnd > 80 && remaining.length - splitEnd > 10) {
-        candidateIndices.push(splitEnd);
+    // 1. Sentence boundaries
+    let chosenIdx = pickBestSplitIndex(
+      remaining,
+      findBoundaryCandidates(remaining, /[.؟…!]+(?=\s+)/g),
+      minTargetLen,
+      maxLen,
+    );
+
+    // 2. Clause boundaries (comma / semicolon / colon)
+    if (chosenIdx === undefined) {
+      chosenIdx = pickBestSplitIndex(
+        remaining,
+        findBoundaryCandidates(remaining, /[،؛:]+(?=\s+)/g),
+        minTargetLen,
+        maxLen,
+      );
+    }
+
+    // 3. Persian discourse connectors for unpunctuated speech
+    if (chosenIdx === undefined) {
+      const connectorRe = /\s+(?=(?:و|که|اما|ولی|پس|چون|یعنی|بنابراین|حالا|بعد|مثلاً|البته)\s)/g;
+      const connIdx: number[] = [];
+      let m: RegExpExecArray | null;
+      while ((m = connectorRe.exec(remaining)) !== null) {
+        if (m.index > 80 && remaining.length - m.index > 10) {
+          connIdx.push(m.index);
+        }
       }
+      chosenIdx = pickBestSplitIndex(remaining, connIdx, minTargetLen, maxLen);
     }
 
-    const inTargetWindow = candidateIndices.filter((idx) => idx >= minTargetLen && idx <= maxLen);
-    let chosenIdx = inTargetWindow[inTargetWindow.length - 1];
-
+    // 4. Clean whitespace boundary <= maxLen (never cut mid-word)
     if (chosenIdx === undefined) {
-      const beforeMax = candidateIndices.filter((idx) => idx >= 220 && idx <= maxLen);
-      chosenIdx = beforeMax[beforeMax.length - 1];
-    }
-
-    if (chosenIdx === undefined) {
-      const slightlyAfter = candidateIndices.find((idx) => idx > maxLen && idx <= 560);
-      if (slightlyAfter !== undefined) {
-        chosenIdx = slightlyAfter;
+      const spaceBeforeMax = remaining.lastIndexOf(' ', maxLen);
+      if (spaceBeforeMax >= 220) {
+        chosenIdx = spaceBeforeMax;
+      } else {
+        const nextSpace = remaining.indexOf(' ', minTargetLen);
+        if (nextSpace > 0 && remaining.length - nextSpace > 10) {
+          chosenIdx = nextSpace;
+        }
       }
     }
 
@@ -622,23 +731,47 @@ export function splitSegmentAtSentenceBoundaries(
   }
   chunks.push(remaining);
 
+  const sourceWords = seg.words ?? [];
+  const totalWordsCount = chunks.reduce(
+    (sum, c) => sum + tokenizeDisplayText(c).spokenWords.length,
+    0,
+  );
+  const canSliceWords = sourceWords.length > 0 && sourceWords.length === totalWordsCount;
+
   const totalChars = chunks.reduce((sum, c) => sum + c.length, 0) || 1;
   const totalDur = Math.max(0.5 * chunks.length, seg.endSec - seg.startSec);
   let cursorSec = seg.startSec;
+  let wordOffset = 0;
 
   return chunks.map((chunkText, idx) => {
+    const chunkWordCount = tokenizeDisplayText(chunkText).spokenWords.length;
+    const chunkWords = canSliceWords
+      ? sourceWords.slice(wordOffset, wordOffset + chunkWordCount)
+      : undefined;
+    wordOffset += chunkWordCount;
+
     const isLast = idx === chunks.length - 1;
-    const portionDur = totalDur * (chunkText.length / totalChars);
-    const nextEnd = isLast
-      ? Math.max(cursorSec + 0.3, seg.endSec)
-      : Number((cursorSec + portionDur).toFixed(2));
+    let nextStart = Number(cursorSec.toFixed(2));
+    let nextEnd: number;
+
+    if (chunkWords && chunkWords.length > 0) {
+      nextStart = Number(chunkWords[0].startSec.toFixed(2));
+      nextEnd = Number(Math.max(nextStart + 0.3, chunkWords[chunkWords.length - 1].endSec).toFixed(2));
+    } else {
+      const portionDur = totalDur * (chunkText.length / totalChars);
+      nextEnd = isLast
+        ? Math.max(nextStart + 0.3, seg.endSec)
+        : Number((nextStart + portionDur).toFixed(2));
+    }
+
     const partSeg: TranscriptSegment = {
       ...seg,
       id: `${seg.id}_p${idx + 1}`,
-      startSec: Number(cursorSec.toFixed(2)),
+      startSec: nextStart,
       endSec: nextEnd,
       text: chunkText,
       pauseAfterSec: undefined,
+      words: chunkWords,
     };
     cursorSec = nextEnd;
     return partSeg;

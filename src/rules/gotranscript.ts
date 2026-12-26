@@ -10,8 +10,18 @@ import {
   normalizeAttachedMiAndHa,
   splitSegmentAtSentenceBoundaries,
 } from './persianLexicon';
+import {
+  findActiveWordIndex,
+  resolveSegmentWordTimings,
+  tokenizeDisplayText,
+} from './wordTiming';
 
-export { coalesceWhisperSegmentsIntoParagraphs };
+export {
+  coalesceWhisperSegmentsIntoParagraphs,
+  findActiveWordIndex,
+  resolveSegmentWordTimings,
+  tokenizeDisplayText,
+};
 
 const PERSIAN_DIGITS = ['۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹'];
 
@@ -373,10 +383,28 @@ export function splitSegmentAtCursor(
     return null;
   }
 
+  const firstWordCount = tokenizeDisplayText(firstText).spokenWords.length;
+  const secondWordCount = tokenizeDisplayText(secondText).spokenWords.length;
+  const existingWords = seg.words ?? [];
+  const canSliceWords = existingWords.length === firstWordCount + secondWordCount;
+
+  const firstWords = canSliceWords ? existingWords.slice(0, firstWordCount) : undefined;
+  const secondWords = canSliceWords ? existingWords.slice(firstWordCount) : undefined;
+
+  const splitAtWord =
+    secondWords && secondWords.length > 0
+      ? secondWords[0].startSec
+      : firstWords && firstWords.length > 0
+        ? firstWords[firstWords.length - 1].endSec
+        : null;
+
   const ratio = seg.text.length > 0 ? safeIdx / seg.text.length : 0.5;
   const totalDur = Math.max(1, seg.endSec - seg.startSec);
   const splitSec = Number(
-    Math.min(seg.endSec - 0.2, Math.max(seg.startSec + 0.2, seg.startSec + totalDur * ratio)).toFixed(2),
+    (
+      splitAtWord ??
+      Math.min(seg.endSec - 0.2, Math.max(seg.startSec + 0.2, seg.startSec + totalDur * ratio))
+    ).toFixed(2),
   );
 
   const firstSeg: TranscriptSegment = {
@@ -385,6 +413,7 @@ export function splitSegmentAtCursor(
     endSec: splitSec,
     text: firstText,
     pauseAfterSec: undefined,
+    words: firstWords,
   };
 
   const secondSeg: TranscriptSegment = {
@@ -394,6 +423,7 @@ export function splitSegmentAtCursor(
     endSec: Math.max(splitSec + 0.5, seg.endSec),
     text: secondText,
     pauseAfterSec: seg.pauseAfterSec,
+    words: secondWords,
   };
 
   return [firstSeg, secondSeg];
@@ -418,6 +448,11 @@ export function mergeSegmentWithNext(
   const endsWithPause = /\[pause\s+[0-9۰-۹:]+\]$/i.test(left);
   const joiner = left && right ? (endsWithPause ? '\n' : ' ') : '';
 
+  const mergedWords =
+    current.words || next.words
+      ? [...resolveSegmentWordTimings(current), ...resolveSegmentWordTimings(next)]
+      : undefined;
+
   const merged: TranscriptSegment = {
     ...current,
     startSec: Math.min(current.startSec, next.startSec),
@@ -426,6 +461,7 @@ export function mergeSegmentWithNext(
     uncertainSpeaker: Boolean(current.uncertainSpeaker || next.uncertainSpeaker),
     isLyrics: Boolean(current.isLyrics && next.isLyrics),
     pauseAfterSec: next.pauseAfterSec,
+    words: mergedWords,
   };
 
   const nextSegments = [...segments];

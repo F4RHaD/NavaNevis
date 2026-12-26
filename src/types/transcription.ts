@@ -8,6 +8,12 @@ export type TimestampCadence =
 
 export type ComputeBackend = 'auto' | 'cuda' | 'vulkan' | 'cpu';
 
+export interface WordTiming {
+  text: string;
+  startSec: number;
+  endSec: number;
+}
+
 export interface TranscriptSegment {
   id: string;
   startSec: number;
@@ -18,6 +24,7 @@ export interface TranscriptSegment {
   isLyrics?: boolean;
   hasTimestamp?: boolean;
   pauseAfterSec?: number;
+  words?: WordTiming[];
 }
 
 export interface TranscriptionOptions {

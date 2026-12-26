@@ -8,7 +8,7 @@ import type {
   TranscriptionOptions,
 } from '../types/transcription';
 
-export const APP_VERSION = '0.4.3';
+export const APP_VERSION = '0.4.4';
 
 export type TranscriptionLanguage = 'fa' | 'auto';
 

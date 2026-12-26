@@ -11,6 +11,7 @@ import {
   computeScrubbedTimestampSeconds,
   countWords,
   extractBasename,
+  findActiveWordIndex,
   findSegmentForTime,
   formatTimestamp,
   isModelBinaryFilename,
@@ -18,7 +19,9 @@ import {
   matchCatalogModel,
   mergeSegmentWithNext,
   renameSpeakerInSegments,
+  resolveSegmentWordTimings,
   splitSegmentAtCursor,
+  tokenizeDisplayText,
   validateDocumentCompliance,
 } from './gotranscript';
 import { PERSIAN_MODEL_CATALOG } from '../data/models';
@@ -298,11 +301,11 @@ test('Rule 6 & 12: converts parenthesis sound tags to brackets and removes dots 
   assert.match(result, /\[inaudible 00:02:10\]/);
 });
 
-test('Option-1 Sentence Splitter splits >500-char paragraphs at sentence end in 380..500 range without losing words, and respects opt-out', () => {
+test('Option-1 Paragraph Splitter splits >500-char punctuated AND 1200-word unpunctuated Persian speech cleanly without losing words', () => {
   const longText = Array.from({ length: 16 }, (_, i) => `این جمله شماره ${i + 1} برای بررسی تقسیم پاراگراف طولانی است.`).join(' ');
   const seg: TranscriptSegment = { id: '1', startSec: 0, endSec: 20, speaker: 'گوینده', text: longText };
 
-  const splitParts = splitSegmentAtSentenceBoundaries(seg, 380, 500);
+  const splitParts = splitSegmentAtSentenceBoundaries(seg, 350, 500);
   assert.ok(splitParts.length >= 2);
   for (const part of splitParts) {
     assert.ok(part.text.length <= 500, `Expected <=500 chars, got ${part.text.length}`);
@@ -310,14 +313,23 @@ test('Option-1 Sentence Splitter splits >500-char paragraphs at sentence end in 
   }
   assert.equal(splitParts.map((p) => p.text).join(' '), longText);
 
-  // Single run-on sentence without punctuation cannot be split mid-sentence -> stays intact & triggers compliance red warning
-  const runOn: TranscriptSegment = {
-    id: '2',
-    startSec: 20,
-    endSec: 40,
+  // 1200-word unpunctuated Persian continuous speech (like Whisper omitting periods) auto-splits cleanly at word spaces
+  const unpunctuated1200Words = Array.from({ length: 1200 }, (_, i) => `گفتگو${i % 7}`).join(' ');
+  const giantSeg: TranscriptSegment = {
+    id: 'giant',
+    startSec: 0,
+    endSec: 400,
     speaker: 'گوینده',
-    text: 'واژه '.repeat(120).trim(),
+    text: unpunctuated1200Words,
   };
+  const autoSplitGiant = splitSegmentAtSentenceBoundaries(giantSeg, 350, 500);
+  assert.ok(autoSplitGiant.length >= 10, `Expected >=10 paragraphs for 1200 words, got ${autoSplitGiant.length}`);
+  for (const part of autoSplitGiant) {
+    assert.ok(part.text.length <= 520, `Paragraph stayed compact: ${part.text.length}`);
+  }
+  assert.equal(autoSplitGiant.map((p) => p.text).join(' '), unpunctuated1200Words);
+
+  // Disabling autoSplitLongParagraphs keeps continuous speech whole and triggers red compliance warning
   const baseOptions: TranscriptionOptions = {
     timestampPlacement: 'start_and_end',
     timestampCadence: 'speaker_change',
@@ -326,16 +338,12 @@ test('Option-1 Sentence Splitter splits >500-char paragraphs at sentence end in 
     applyPersianOrthography: true,
     removeExclamationMarks: true,
     insertSilenceMarkers: true,
-    autoSplitLongParagraphs: true,
+    autoSplitLongParagraphs: false,
   };
-  const out = applyRulesToSegments([runOn], baseOptions);
-  assert.equal(out.length, 1);
-  const issues = validateDocumentCompliance(out);
-  assert.ok(issues.some((i) => i.ruleCode === 'RULE_2_PARAGRAPH_LENGTH'));
-
-  // Disabling autoSplitLongParagraphs keeps punctuated long segments whole
-  const keptWhole = applyRulesToSegments([seg], { ...baseOptions, autoSplitLongParagraphs: false });
+  const keptWhole = applyRulesToSegments([giantSeg], baseOptions);
   assert.equal(keptWhole.length, 1);
+  const issues = validateDocumentCompliance(keptWhole);
+  assert.ok(issues.some((i) => i.ruleCode === 'RULE_2_PARAGRAPH_LENGTH'));
 });
 
 test('applyRulesToSegments inserts >10s pause into editable text without phantom badge or duplicates', () => {
@@ -431,7 +439,7 @@ test('coalesceWhisperSegmentsIntoParagraphs merges continuous chunks and only br
   });
   assert.ok(brokenCleanly.length >= 2);
   assert.ok(brokenCleanly[0].text.endsWith('.'));
-  assert.ok(brokenCleanly[0].text.length >= 380 && brokenCleanly[0].text.length <= 500);
+  assert.ok(brokenCleanly[0].text.length >= 350 && brokenCleanly[0].text.length <= 500);
 });
 
 test('mergeSegmentWithNext joins two adjacent paragraphs cleanly', () => {
@@ -446,4 +454,45 @@ test('mergeSegmentWithNext joins two adjacent paragraphs cleanly', () => {
   assert.equal(res.nextSegments[0].startSec, 0);
   assert.equal(res.nextSegments[0].endSec, 11);
   assert.equal(res.nextSegments[0].text, 'جمله اول جمله دوم است.');
+});
+
+test('coalesceWhisperSegmentsIntoParagraphs breaks unpunctuated 1200-word Whisper chunks automatically and retains word timings', () => {
+  const unpunctuatedChunks: TranscriptSegment[] = Array.from({ length: 120 }, (_, i) => ({
+    id: `chunk_${i}`,
+    startSec: i * 3,
+    endSec: i * 3 + 2.8,
+    speaker: 'گوینده',
+    text: 'این یکی از جملات پیوسته گفتار فارسی است که ویسپر بدون نقطه برمیگرداند و ادامه دارد',
+  }));
+  const coalesced = coalesceWhisperSegmentsIntoParagraphs(unpunctuatedChunks, {
+    autoSplitLongParagraphs: true,
+  });
+  assert.ok(coalesced.length >= 12, `Expected >=12 automatic paragraphs, got ${coalesced.length}`);
+  for (const para of coalesced) {
+    assert.ok(para.text.length <= 520, `Unexpected oversized paragraph: ${para.text.length}`);
+    assert.ok(para.words && para.words.length > 0, 'Expected preserved per-word timings');
+  }
+});
+
+test('wordTiming tokenizes bracket tags separately and tracks active word monotonically', () => {
+  const seg: TranscriptSegment = {
+    id: 'w1',
+    startSec: 10,
+    endSec: 20,
+    speaker: 'گوینده',
+    text: 'سلام دوستان [pause 00:00:02] امروز صحبت می‌کنیم',
+  };
+  const { tokens, spokenWords } = tokenizeDisplayText(seg.text);
+  assert.equal(spokenWords.length, 5);
+  assert.ok(tokens.some((t) => t.kind === 'tag' && t.text === '[pause 00:00:02]'));
+
+  const timings = resolveSegmentWordTimings(seg);
+  assert.equal(timings.length, 5);
+  assert.equal(timings[0].text, 'سلام');
+  assert.ok(timings[0].startSec >= 10 && timings[4].endSec <= 20);
+
+  assert.equal(findActiveWordIndex(timings, 5), -1);
+  assert.equal(findActiveWordIndex(timings, timings[0].startSec + 0.05), 0);
+  assert.equal(findActiveWordIndex(timings, timings[3].startSec + 0.05), 3);
+  assert.equal(findActiveWordIndex(timings, 25), -1);
 });

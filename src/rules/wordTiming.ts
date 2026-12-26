@@ -1,0 +1,150 @@
+import type { TranscriptSegment, WordTiming } from '../types/transcription';
+
+export const BRACKET_TAG_RE = /\[[^\]\n]+\]/g;
+
+export interface DisplayToken {
+  kind: 'tag' | 'word' | 'space';
+  text: string;
+  wordIndex?: number;
+}
+
+/**
+ * Splits text into bracket tags (`[pause 00:00:02]`, `[inaudible ...]`),
+ * individual clickable words, and whitespace tokens without altering spacing/newlines.
+ */
+export function tokenizeDisplayText(text: string): {
+  tokens: DisplayToken[];
+  spokenWords: string[];
+} {
+  const tokens: DisplayToken[] = [];
+  const spokenWords: string[] = [];
+
+  const partRe = /(\[[^\]\n]+\]|\s+|[^\s\[]+)/g;
+  let match: RegExpExecArray | null;
+  while ((match = partRe.exec(text)) !== null) {
+    const chunk = match[0];
+    if (chunk.startsWith('[') && chunk.endsWith(']')) {
+      tokens.push({ kind: 'tag', text: chunk });
+    } else if (/^\s+$/.test(chunk)) {
+      tokens.push({ kind: 'space', text: chunk });
+    } else {
+      const idx = spokenWords.length;
+      spokenWords.push(chunk);
+      tokens.push({ kind: 'word', text: chunk, wordIndex: idx });
+    }
+  }
+
+  return { tokens, spokenWords };
+}
+
+function stripZeroWidthForMatch(word: string): string {
+  return word.replace(/[\u200c\u200b.,،؛:؟!«»"()]/g, '').trim();
+}
+
+/**
+ * Builds proportional character-weighted word timings across [startSec, endSec].
+ */
+export function buildProportionalWordTimings(
+  text: string,
+  startSec: number,
+  endSec: number,
+): WordTiming[] {
+  const { spokenWords } = tokenizeDisplayText(text);
+  if (spokenWords.length === 0) return [];
+
+  const dur = Math.max(0.3, endSec - startSec);
+  const weights = spokenWords.map((w) => Math.max(1, stripZeroWidthForMatch(w).length || w.length));
+  const totalWeight = weights.reduce((sum, w) => sum + w, 0) || 1;
+
+  let cursor = startSec;
+  return spokenWords.map((word, idx) => {
+    const isLast = idx === spokenWords.length - 1;
+    const span = dur * (weights[idx] / totalWeight);
+    const nextEnd = isLast ? Math.max(cursor + 0.05, endSec) : cursor + span;
+    const item: WordTiming = {
+      text: word,
+      startSec: Number(cursor.toFixed(3)),
+      endSec: Number(nextEnd.toFixed(3)),
+    };
+    cursor = nextEnd;
+    return item;
+  });
+}
+
+/**
+ * Resolves per-word audio timings for a segment:
+ * - Uses native Whisper token/chunk word timings when count matches closely (re-anchored if orthography normalized).
+ * - Otherwise aligns cleanly across [seg.startSec, seg.endSec] weighted by word length.
+ */
+export function resolveSegmentWordTimings(seg: TranscriptSegment): WordTiming[] {
+  const { spokenWords } = tokenizeDisplayText(seg.text);
+  if (spokenWords.length === 0) return [];
+
+  const rawWords = seg.words;
+  if (rawWords && rawWords.length > 0) {
+    if (rawWords.length === spokenWords.length) {
+      return spokenWords.map((w, i) => ({
+        text: w,
+        startSec: rawWords[i].startSec,
+        endSec: rawWords[i].endSec,
+      }));
+    }
+
+    // Re-sample native anchor timeline monotonically if user applied minor orthography/number edits
+    const firstStart = rawWords[0].startSec;
+    const lastEnd = Math.max(firstStart + 0.3, rawWords[rawWords.length - 1].endSec);
+    if (rawWords.length >= 2 && spokenWords.length >= 2) {
+      return spokenWords.map((w, i) => {
+        const ratioStart = i / spokenWords.length;
+        const ratioEnd = (i + 1) / spokenWords.length;
+        const srcIdxA = Math.min(
+          rawWords.length - 1,
+          Math.floor(ratioStart * rawWords.length),
+        );
+        const srcIdxB = Math.min(
+          rawWords.length - 1,
+          Math.floor(ratioEnd * (rawWords.length - 1)),
+        );
+        const ws = rawWords[srcIdxA]?.startSec ?? firstStart;
+        const we = Math.max(ws + 0.05, rawWords[srcIdxB]?.endSec ?? lastEnd);
+        return {
+          text: w,
+          startSec: Number(ws.toFixed(3)),
+          endSec: Number(we.toFixed(3)),
+        };
+      });
+    }
+  }
+
+  return buildProportionalWordTimings(seg.text, seg.startSec, seg.endSec);
+}
+
+/**
+ * Returns the index of the spoken word active at `currentTimeSec`, or -1 if outside range.
+ */
+export function findActiveWordIndex(timings: WordTiming[], currentTimeSec: number): number {
+  if (timings.length === 0) return -1;
+  const first = timings[0];
+  const last = timings[timings.length - 1];
+  if (currentTimeSec < first.startSec - 0.05 || currentTimeSec > last.endSec + 0.05) {
+    return -1;
+  }
+
+  for (let i = 0; i < timings.length; i++) {
+    const w = timings[i];
+    if (currentTimeSec >= w.startSec && currentTimeSec < w.endSec) {
+      return i;
+    }
+  }
+
+  // Fallback to closest preceding word within segment span (handles tiny inter-word silences)
+  let best = 0;
+  for (let i = 0; i < timings.length; i++) {
+    if (timings[i].startSec <= currentTimeSec) {
+      best = i;
+    } else {
+      break;
+    }
+  }
+  return best;
+}

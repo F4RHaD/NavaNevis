@@ -7,12 +7,14 @@ import {
   GitMerge,
   Music,
   Pause,
+  Pencil,
   Play,
   Plus,
   RotateCcw,
   RotateCw,
   Scissors,
   Sparkles,
+  Square,
   Trash2,
   Undo2,
   Upload,
@@ -26,13 +28,16 @@ import {
   computeScrubbedTimestampSeconds,
   countWords,
   extractBasename,
+  findActiveWordIndex,
   findSegmentForTime,
   formatTimestamp,
   isModelBinaryFilename,
   isSupportedMediaFilename,
   mergeSegmentWithNext,
   renameSpeakerInSegments,
+  resolveSegmentWordTimings,
   splitSegmentAtCursor,
+  tokenizeDisplayText,
   validateDocumentCompliance,
 } from '../rules/gotranscript';
 import { exportTranscriptToDocxBlob } from '../services/docxExport';
@@ -79,35 +84,6 @@ const QUICK_TAGS = [
   { label: 'قطع صدا', build: () => '[قطع صدا]' },
 ];
 
-const INLINE_BOLD_TIME_TAG_RE =
-  /(\[(?:(?:inaudible|unintelligible|pause|مکث|ناگویا|نامفهوم)\s+)?[0-9۰-۹]{1,2}:[0-9۰-۹]{2}(?::[0-9۰-۹]{2})?\]|\[pause\])/gi;
-
-function extractInlineBoldTags(text: string): string[] {
-  const matches = text.match(INLINE_BOLD_TIME_TAG_RE);
-  return matches ? Array.from(new Set(matches)) : [];
-}
-
-function renderInlineBoldText(text: string): React.ReactNode {
-  const parts = text.split(INLINE_BOLD_TIME_TAG_RE);
-  return parts.map((part, idx) => {
-    if (!part) return null;
-    const isBoldTag = INLINE_BOLD_TIME_TAG_RE.test(part);
-    INLINE_BOLD_TIME_TAG_RE.lastIndex = 0;
-    if (isBoldTag) {
-      return (
-        <strong
-          key={idx}
-          dir="ltr"
-          className="font-mono text-[13px] font-bold text-slate-950 dark:text-white inline-block mx-0.5"
-        >
-          {part}
-        </strong>
-      );
-    }
-    return <React.Fragment key={idx}>{part}</React.Fragment>;
-  });
-}
-
 interface CaretSelectionSnapshot {
   segId: string;
   start: number;
@@ -121,7 +97,9 @@ interface DocumentLineProps {
   isEditing: boolean;
   isSynced: boolean;
   isScrubbing: boolean;
+  playbackTimeSec: number | null;
   onSelectAndSyncLine: (seg: TranscriptSegment) => void;
+  onSeekToWord: (seg: TranscriptSegment, wordStartSec: number) => void;
   onStartEdit: (segId: string) => void;
   onEndEdit: (segId: string) => void;
   onTextChange: (segId: string, nextText: string) => void;
@@ -141,7 +119,9 @@ const DocumentLineRow = React.memo<DocumentLineProps>(
     isEditing,
     isSynced,
     isScrubbing,
+    playbackTimeSec,
     onSelectAndSyncLine,
+    onSeekToWord,
     onStartEdit,
     onEndEdit,
     onTextChange,
@@ -158,14 +138,20 @@ const DocumentLineRow = React.memo<DocumentLineProps>(
       const el = localTaRef.current;
       if (!el || !isEditing) return;
       el.style.height = 'auto';
-      el.style.height = `${Math.max(28, el.scrollHeight)}px`;
+      el.style.height = `${Math.max(36, el.scrollHeight)}px`;
     }, [seg.text, isEditing]);
 
     const isOver500 = !seg.isLyrics && seg.text.length > 500;
     const isStartBoldExport =
       timestampPlacement === 'start_and_end' ||
       (timestampPlacement === 'start_before_speaker' && Boolean(seg.hasTimestamp));
-    const inlineTags = useMemo(() => extractInlineBoldTags(seg.text), [seg.text]);
+
+    const tokenized = useMemo(() => tokenizeDisplayText(seg.text), [seg.text]);
+    const wordTimings = useMemo(() => resolveSegmentWordTimings(seg), [seg]);
+    const activeWordIdx =
+      !isEditing && playbackTimeSec !== null
+        ? findActiveWordIndex(wordTimings, playbackTimeSec)
+        : -1;
 
     return (
       <div
@@ -185,7 +171,7 @@ const DocumentLineRow = React.memo<DocumentLineProps>(
         }`}
       >
         <div className="flex items-start gap-2.5">
-          {/* Timecode + Bold Speaker Lead */}
+          {/* Timecode + Bold Speaker Lead + Direct Edit Trigger */}
           <div className="flex items-center gap-2 shrink-0 pt-1 select-none">
             <button
               type="button"
@@ -222,9 +208,9 @@ const DocumentLineRow = React.memo<DocumentLineProps>(
             </span>
           </div>
 
-          {/* Continuous Document Editor + Bold Time-Tag View */}
+          {/* Interactive Word-Synced Reading View <-> Seamless Inline Textarea */}
           <div className="flex-1 min-w-0">
-            <div className="flex items-end gap-2">
+            <div className="flex items-start gap-2">
               {isEditing ? (
                 <textarea
                   ref={(el) => {
@@ -232,7 +218,7 @@ const DocumentLineRow = React.memo<DocumentLineProps>(
                     registerTextareaRef(seg.id, el);
                   }}
                   autoFocus
-                  rows={1}
+                  rows={2}
                   value={seg.text}
                   onFocus={(e) => {
                     onSelectAndSyncLine(seg);
@@ -240,6 +226,12 @@ const DocumentLineRow = React.memo<DocumentLineProps>(
                   }}
                   onClick={(e) => onCaretSync(seg.id, e.currentTarget)}
                   onKeyUp={(e) => onCaretSync(seg.id, e.currentTarget)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      e.currentTarget.blur();
+                    }
+                  }}
                   onSelect={(e) => onCaretSync(seg.id, e.currentTarget)}
                   onBlur={() => onEndEdit(seg.id)}
                   onChange={(e) => {
@@ -251,33 +243,110 @@ const DocumentLineRow = React.memo<DocumentLineProps>(
                 />
               ) : (
                 <div
-                  role="textbox"
-                  aria-label={`متن ${seg.speaker}`}
-                  tabIndex={0}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    onSelectAndSyncLine(seg);
+                    onStartEdit(seg.id);
+                  }}
+                  className="w-full text-sm leading-7 text-slate-900 dark:text-zinc-100 whitespace-pre-wrap break-words min-h-[28px]"
+                >
+                  {seg.text ? (
+                    tokenized.tokens.map((tok, idx) => {
+                      if (tok.kind === 'space') {
+                        return <React.Fragment key={idx}>{tok.text}</React.Fragment>;
+                      }
+                      if (tok.kind === 'tag') {
+                        return (
+                          <button
+                            key={idx}
+                            type="button"
+                            dir="ltr"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelectAndSyncLine(seg);
+                              onStartEdit(seg.id);
+                            }}
+                            title="کلیک برای ویرایش یا حذف این برچسب"
+                            className="inline font-mono text-[13px] font-bold text-slate-950 dark:text-white mx-0.5 border-0 bg-transparent p-0 align-baseline cursor-text hover:text-sky-700 dark:hover:text-sky-300"
+                          >
+                            {tok.text}
+                          </button>
+                        );
+                      }
+
+                      const wIdx = tok.wordIndex ?? -1;
+                      const wt = wIdx >= 0 ? wordTimings[wIdx] : undefined;
+                      const isWordActive = wIdx >= 0 && wIdx === activeWordIdx;
+
+                      return (
+                        <button
+                          key={idx}
+                          type="button"
+                          data-word-idx={wIdx}
+                          data-word-active={isWordActive ? 'true' : 'false'}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (wt) {
+                              onSeekToWord(seg, wt.startSec);
+                            } else {
+                              onSelectAndSyncLine(seg);
+                            }
+                          }}
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            onSelectAndSyncLine(seg);
+                            onStartEdit(seg.id);
+                          }}
+                          title={
+                            wt
+                              ? `پخش از «${tok.text}» (${formatTimestamp(wt.startSec)}) · دابل‌کلیک: ویرایش`
+                              : 'دابل‌کلیک برای ویرایش متن'
+                          }
+                          className={`inline border-0 p-0 m-0 align-baseline font-inherit cursor-pointer transition-colors rounded px-0.5 ${
+                            isWordActive
+                              ? 'bg-amber-300/85 dark:bg-amber-400/35 text-slate-950 dark:text-white font-semibold ring-1 ring-amber-500/45'
+                              : 'bg-transparent text-inherit hover:bg-sky-200/60 dark:hover:bg-sky-500/25'
+                          }`}
+                        >
+                          {tok.text}
+                        </button>
+                      );
+                    })
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectAndSyncLine(seg);
+                        onStartEdit(seg.id);
+                      }}
+                      className="text-slate-400 dark:text-zinc-500 text-xs bg-transparent border-0 p-0 cursor-text"
+                    >
+                      برای نوشتن متن این بند کلیک کنید...
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {!isEditing && (
+                <button
+                  type="button"
                   onClick={(e) => {
                     e.stopPropagation();
                     onSelectAndSyncLine(seg);
                     onStartEdit(seg.id);
                   }}
-                  onFocus={() => {
-                    onSelectAndSyncLine(seg);
-                    onStartEdit(seg.id);
-                  }}
-                  className="w-full text-sm leading-7 text-slate-900 dark:text-zinc-100 whitespace-pre-wrap break-words cursor-text min-h-[28px]"
+                  aria-label={`ویرایش متن ${seg.speaker}`}
+                  title="ویرایش متن این بند (یا دابل‌کلیک روی متن)"
+                  className="shrink-0 mt-1 p-1 rounded-md text-slate-400 hover:text-sky-600 dark:hover:text-sky-300 hover:bg-white/80 dark:hover:bg-white/10 opacity-70 group-hover:opacity-100 transition-opacity"
                 >
-                  {seg.text ? (
-                    renderInlineBoldText(seg.text)
-                  ) : (
-                    <span className="text-slate-400 dark:text-zinc-500 text-xs">
-                      برای نوشتن متن این بند کلیک کنید...
-                    </span>
-                  )}
-                </div>
+                  <Pencil className="w-3.5 h-3.5" />
+                </button>
               )}
 
               {timestampPlacement === 'start_and_end' && (
                 <span
-                  className="font-mono text-xs font-bold text-sky-700 dark:text-sky-300 tabular-nums shrink-0 pb-1 select-none"
+                  className="font-mono text-xs font-bold text-sky-700 dark:text-sky-300 tabular-nums shrink-0 pt-1 select-none"
                   dir="ltr"
                 >
                   [{formatTimestamp(seg.endSec)}]
@@ -285,23 +354,11 @@ const DocumentLineRow = React.memo<DocumentLineProps>(
               )}
             </div>
 
-            {(isOver500 || (isEditing && inlineTags.length > 0)) && (
+            {isOver500 && (
               <div className="flex flex-wrap items-center gap-3 mt-1.5">
-                {isOver500 && (
-                  <span className="font-mono text-[11px] font-semibold text-red-600 dark:text-red-400 tabular-nums">
-                    {seg.text.length}/500 نویسه ({countWords(seg.text)} واژه) — طولانی است؛ مکان‌نما را وسط متن بگذارید و «تقسیم بند» را بزنید
-                  </span>
-                )}
-                {isEditing &&
-                  inlineTags.map((tag) => (
-                    <span
-                      key={tag}
-                      className="font-mono text-xs font-bold text-slate-900 dark:text-zinc-100"
-                      dir="ltr"
-                    >
-                      {tag}
-                    </span>
-                  ))}
+                <span className="font-mono text-[11px] font-semibold text-red-600 dark:text-red-400 tabular-nums">
+                  {seg.text.length}/500 نویسه ({countWords(seg.text)} واژه) — طولانی است؛ مکان‌نما را وسط متن بگذارید و «تقسیم بند» را بزنید
+                </span>
               </div>
             )}
           </div>
@@ -452,22 +509,6 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
     [activeSegId, segments, setSegments],
   );
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (!e.ctrlKey && !e.metaKey) return;
-      const key = e.key.toLowerCase();
-      if (key === 'k') {
-        e.preventDefault();
-        insertTagIntoActiveSegment(`[inaudible ${formatTimestamp(currentTime)}]`);
-      } else if (key === 'l') {
-        e.preventDefault();
-        insertTagIntoActiveSegment(`[unintelligible ${formatTimestamp(currentTime)}]`);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [currentTime, insertTagIntoActiveSegment]);
-
   const syncAudioTimeToEditor = useCallback(
     (timeSec: number, shouldScroll: boolean) => {
       const matched = findSegmentForTime(segments, timeSec);
@@ -498,6 +539,94 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
     [timelineDuration, syncAudioTimeToEditor],
   );
 
+  const togglePlay = useCallback(() => {
+    const el = mediaRef.current;
+    if (!el) return;
+    if (el.paused) {
+      void el.play().then(() => setIsPlaying(true)).catch(() => {});
+    } else {
+      el.pause();
+      setIsPlaying(false);
+    }
+  }, []);
+
+  const stopMedia = useCallback(() => {
+    const el = mediaRef.current;
+    if (el) {
+      el.pause();
+      el.currentTime = 0;
+    }
+    setIsPlaying(false);
+    setCurrentTime(0);
+    syncAudioTimeToEditor(0, true);
+  }, [syncAudioTimeToEditor]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isSettingsOpen) return;
+
+      if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+        switch (e.key) {
+          case 'F1':
+            e.preventDefault();
+            togglePlay();
+            return;
+          case 'F2':
+            e.preventDefault();
+            stopMedia();
+            return;
+          case 'F3':
+            e.preventDefault();
+            seekMedia(currentTime - seekStepSeconds, isPlaying, true);
+            return;
+          case 'F4':
+            e.preventDefault();
+            seekMedia(currentTime + seekStepSeconds, isPlaying, true);
+            return;
+          case 'F6':
+            e.preventDefault();
+            setPlaybackRate(0.5);
+            return;
+          case 'F7':
+            e.preventDefault();
+            setPlaybackRate(1);
+            return;
+          case 'F8':
+            e.preventDefault();
+            setPlaybackRate(1.5);
+            return;
+          case 'F9':
+            e.preventDefault();
+            setPlaybackRate(2);
+            return;
+          default:
+            break;
+        }
+      }
+
+      if (!e.ctrlKey && !e.metaKey) return;
+      const key = e.key.toLowerCase();
+      if (key === 'k') {
+        e.preventDefault();
+        insertTagIntoActiveSegment(`[inaudible ${formatTimestamp(currentTime)}]`);
+      } else if (key === 'l') {
+        e.preventDefault();
+        insertTagIntoActiveSegment(`[unintelligible ${formatTimestamp(currentTime)}]`);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    isSettingsOpen,
+    currentTime,
+    isPlaying,
+    seekStepSeconds,
+    insertTagIntoActiveSegment,
+    seekMedia,
+    stopMedia,
+    togglePlay,
+  ]);
+
   const handleSelectAndSyncLine = useCallback((seg: TranscriptSegment) => {
     setActiveSegId(seg.id);
     setSyncedSegId(seg.id);
@@ -506,6 +635,15 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
       mediaRef.current.currentTime = seg.startSec;
     }
   }, []);
+
+  const handleSeekToWord = useCallback(
+    (seg: TranscriptSegment, wordStartSec: number) => {
+      setActiveSegId(seg.id);
+      setSyncedSegId(seg.id);
+      seekMedia(wordStartSec, true, false);
+    },
+    [seekMedia],
+  );
 
   const handleStartEdit = useCallback((segId: string) => {
     setEditingSegId(segId);
@@ -835,17 +973,6 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
   const registerTextareaRef = useCallback((segId: string, el: HTMLTextAreaElement | null) => {
     textareasRef.current[segId] = el;
   }, []);
-
-  const togglePlay = () => {
-    const el = mediaRef.current;
-    if (!el) return;
-    if (el.paused) {
-      void el.play().then(() => setIsPlaying(true)).catch(() => {});
-    } else {
-      el.pause();
-      setIsPlaying(false);
-    }
-  };
 
   const handleApplyRules = () => {
     pushUndoSnapshot(segments);
@@ -1182,6 +1309,7 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
                 type="button"
                 onClick={togglePlay}
                 aria-label={isPlaying ? 'توقف پخش' : 'شروع پخش'}
+                title="پخش / مکث (F1)"
                 className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-sky-600 hover:bg-sky-700 text-white shrink-0"
               >
                 {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
@@ -1189,8 +1317,19 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
 
               <button
                 type="button"
+                onClick={stopMedia}
+                aria-label="توقف کامل پخش"
+                title="توقف کامل و بازگشت به ابتدا (F2)"
+                className="inline-flex items-center justify-center w-9 h-9 rounded-xl border border-slate-300/70 dark:border-white/15 bg-white/75 dark:bg-white/5 hover:bg-white dark:hover:bg-white/10 text-slate-700 dark:text-zinc-200 shrink-0"
+              >
+                <Square className="w-3.5 h-3.5" />
+              </button>
+
+              <button
+                type="button"
                 onClick={() => seekMedia(currentTime - seekStepSeconds, isPlaying, true)}
                 aria-label={`عقب‌گرد ${seekStepSeconds} ثانیه`}
+                title={`عقب‌گرد ${seekStepSeconds} ثانیه (F3)`}
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-300/70 dark:border-white/15 text-xs text-slate-700 dark:text-zinc-300 hover:bg-white/70 dark:hover:bg-white/10 shrink-0"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
@@ -1201,6 +1340,7 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
                 type="button"
                 onClick={() => seekMedia(currentTime + seekStepSeconds, isPlaying, true)}
                 aria-label={`جلوگرد ${seekStepSeconds} ثانیه`}
+                title={`جلوگرد ${seekStepSeconds} ثانیه (F4)`}
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-300/70 dark:border-white/15 text-xs text-slate-700 dark:text-zinc-300 hover:bg-white/70 dark:hover:bg-white/10 shrink-0"
               >
                 <RotateCw className="w-3.5 h-3.5" />
@@ -1226,20 +1366,19 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
             {formatTimestamp(currentTime)} / {formatTimestamp(timelineDuration)}
           </div>
 
-          {mediaUrl && (
-            <select
-              aria-label="سرعت پخش"
-              value={playbackRate}
-              onChange={(e) => setPlaybackRate(Number(e.target.value))}
-              className="rounded-xl border border-slate-300/70 dark:border-white/15 bg-white/80 dark:bg-zinc-900/80 px-2 py-1 text-xs text-slate-700 dark:text-zinc-200"
-            >
-              <option value={0.75}>0.75x</option>
-              <option value={1}>1.0x</option>
-              <option value={1.25}>1.25x</option>
-              <option value={1.5}>1.5x</option>
-              <option value={2}>2.0x</option>
-            </select>
-          )}
+          <select
+            aria-label="سرعت پخش"
+            value={playbackRate}
+            onChange={(e) => setPlaybackRate(Number(e.target.value))}
+            className="rounded-xl border border-slate-300/70 dark:border-white/15 bg-white/80 dark:bg-zinc-900/80 px-2 py-1 text-xs text-slate-700 dark:text-zinc-200"
+          >
+            <option value={0.5}>0.5x</option>
+            <option value={0.75}>0.75x</option>
+            <option value={1}>1.0x</option>
+            <option value={1.25}>1.25x</option>
+            <option value={1.5}>1.5x</option>
+            <option value={2}>2.0x</option>
+          </select>
 
           <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-zinc-300 cursor-pointer shrink-0">
             <input
@@ -1250,6 +1389,13 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
             />
             <span>همگام‌سازی خودکار</span>
           </label>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-zinc-400 pt-1 border-t border-slate-200/50 dark:border-white/10">
+          <span>برای پرش صوت به هر واژه روی آن کلمه کلیک کنید · دابل‌کلیک یا آیکن مداد برای ویرایش متن</span>
+          <span className="font-mono tabular-nums" dir="ltr">
+            F1: Play/Pause · F2: Stop · F3/F4: ±{seekStepSeconds}s · F6: 0.5x · F7: 1x · F8: 1.5x · F9: 2x
+          </span>
         </div>
       </section>
 
@@ -1453,7 +1599,13 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
                   isEditing={editingSegId === seg.id}
                   isSynced={syncedSegId === seg.id}
                   isScrubbing={scrubbingSegId === seg.id}
+                  playbackTimeSec={
+                    currentTime >= seg.startSec - 0.15 && currentTime <= seg.endSec + 0.15
+                      ? currentTime
+                      : null
+                  }
                   onSelectAndSyncLine={handleSelectAndSyncLine}
+                  onSeekToWord={handleSeekToWord}
                   onStartEdit={handleStartEdit}
                   onEndEdit={handleEndEdit}
                   onTextChange={handleTextChange}
