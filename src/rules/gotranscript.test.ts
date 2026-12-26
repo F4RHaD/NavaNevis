@@ -511,4 +511,25 @@ test('wordTiming tokenizes bracket tags separately and tracks active word monoto
   assert.equal(formatTimestamp(Number.POSITIVE_INFINITY), '00:00:00');
   assert.equal(formatTimestamp(Number.NaN), '00:00:00');
   assert.equal(formatTimestamp(-4), '00:00:00');
+
+  // Collapsed raw Whisper timings (all squeezed into first 2s of a 12s paragraph) must repair smoothly
+  const collapsedSeg: TranscriptSegment = {
+    id: 'c1',
+    startSec: 10,
+    endSec: 22,
+    speaker: 'گوینده',
+    text: 'این یک جمله آزمایشی برای بررسی همگام‌سازی انتهای پاراگراف است.',
+    words: [
+      { text: 'این', startSec: 10, endSec: 10.3 },
+      { text: 'یک', startSec: 10.3, endSec: 10.6 },
+      { text: 'جمله', startSec: 10.6, endSec: 11.2 },
+    ],
+  };
+  const repaired = resolveSegmentWordTimings(collapsedSeg);
+  assert.equal(repaired[0].startSec, 10);
+  assert.ok(
+    repaired[repaired.length - 1].endSec >= 21.9,
+    `Expected repaired endSec to reach paragraph end ~22, got ${repaired[repaired.length - 1].endSec}`,
+  );
+  assert.equal(findActiveWordIndex(repaired, 21.8), repaired.length - 1);
 });

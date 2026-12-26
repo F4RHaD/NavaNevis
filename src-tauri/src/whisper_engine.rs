@@ -110,10 +110,117 @@ pub fn load_whisper_context(
 }
 
 #[cfg(any(feature = "whisper-cpu", feature = "whisper-vulkan", feature = "whisper-cuda"))]
-pub fn transcribe_pcm_with_context<F>(
+fn build_proportional_words(text: &str, t0: f64, t1: f64) -> Vec<WordTiming> {
+    let parts: Vec<&str> = text.split_whitespace().collect();
+    if parts.is_empty() {
+        return Vec::new();
+    }
+    let dur = (t1 - t0).max(0.25);
+    let weights: Vec<f64> = parts
+        .iter()
+        .map(|w| {
+            let core_len = w
+                .chars()
+                .filter(|c| !matches!(c, '\u{200c}' | '\u{200b}' | '.' | ',' | '،' | '؛' | ':' | '؟' | '!' | '«' | '»' | '"' | '(' | ')'))
+                .count()
+                .max(1) as f64;
+            let pause_bonus = if w.ends_with(['.', '؟', '!']) {
+                2.0
+            } else if w.ends_with(['،', '؛', ':']) {
+                1.0
+            } else {
+                0.0
+            };
+            core_len + pause_bonus
+        })
+        .collect();
+    let total: f64 = weights.iter().sum::<f64>().max(1.0);
+    let mut cursor = t0;
+    let mut out = Vec::with_capacity(parts.len());
+    for (idx, part) in parts.iter().enumerate() {
+        let is_last = idx + 1 == parts.len();
+        let span = dur * (weights[idx] / total);
+        let next_end = if is_last {
+            t1.max(cursor + 0.05)
+        } else {
+            (cursor + span).min(t1)
+        };
+        out.push(WordTiming {
+            text: (*part).to_string(),
+            start_sec: cursor,
+            end_sec: next_end.max(cursor + 0.04),
+        });
+        cursor = next_end;
+    }
+    out
+}
+
+#[cfg(any(feature = "whisper-cpu", feature = "whisper-vulkan", feature = "whisper-cuda"))]
+fn repair_segment_words(
+    trimmed_text: &str,
+    t0: f64,
+    t1: f64,
+    raw_words: Vec<WordTiming>,
+) -> Vec<WordTiming> {
+    let expected_count = trimmed_text.split_whitespace().count();
+    if expected_count == 0 {
+        return Vec::new();
+    }
+    let seg_span = (t1 - t0).max(0.2);
+
+    let usable = !raw_words.is_empty()
+        && raw_words.len() == expected_count
+        && raw_words.iter().all(|w| w.start_sec.is_finite() && w.end_sec.is_finite());
+
+    if usable {
+        let first_s = raw_words[0].start_sec.clamp(t0, t1);
+        let last_e = raw_words[raw_words.len() - 1].end_sec.clamp(t0, t1);
+        let coverage = (last_e - first_s) / seg_span;
+        let monotonic = raw_words
+            .windows(2)
+            .all(|pair| pair[1].start_sec + 0.02 >= pair[0].start_sec);
+
+        if coverage >= 0.70 && monotonic {
+            let mut prev = t0;
+            return raw_words
+                .into_iter()
+                .enumerate()
+                .map(|(idx, mut w)| {
+                    let is_last = idx + 1 == expected_count;
+                    let s = w.start_sec.clamp(prev, t1);
+                    let e = if is_last {
+                        t1.max(s + 0.05)
+                    } else {
+                        w.end_sec.clamp(s + 0.04, t1)
+                    };
+                    prev = s;
+                    w.start_sec = s;
+                    w.end_sec = e;
+                    w
+                })
+                .collect();
+        }
+    }
+
+    build_proportional_words(trimmed_text, t0, t1)
+}
+
+#[cfg(any(feature = "whisper-cpu", feature = "whisper-vulkan", feature = "whisper-cuda"))]
+fn compute_rms(samples: &[f32]) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let sum_sq: f64 = samples.iter().map(|&s| (s as f64) * (s as f64)).sum();
+    (sum_sq / (samples.len() as f64)).sqrt() as f32
+}
+
+#[cfg(any(feature = "whisper-cpu", feature = "whisper-vulkan", feature = "whisper-cuda"))]
+fn run_whisper_pass<F>(
     ctx: &WhisperContext,
     samples: &[f32],
+    offset_sec: f64,
     language: &str,
+    relax_thresholds: bool,
     on_progress: Option<F>,
 ) -> Result<Vec<LiveSegment>, String>
 where
@@ -125,7 +232,11 @@ where
         .create_state()
         .map_err(|e| format!("خطا در ساخت WhisperState: {e}"))?;
 
-    let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+    // BeamSearch drastically improves Persian lexical accuracy (e.g. idioms) over Greedy
+    let mut params = FullParams::new(SamplingStrategy::BeamSearch {
+        beam_size: 5,
+        patience: -1.0,
+    });
     if language.trim().eq_ignore_ascii_case("auto") || language.trim().is_empty() {
         params.set_language(None);
     } else {
@@ -138,16 +249,16 @@ where
         .clamp(1, 8) as i32;
     params.set_n_threads(threads);
 
-    // Prevent dropped segments: enable temperature fallback and relax silence/logprob rejection thresholds
-    params.set_no_context(true);
+    // Deterministic decoding (no high-temp random resampling that garbles Persian words)
+    params.set_no_context(relax_thresholds);
     params.set_split_on_word(true);
     params.set_max_len(0);
-    params.set_suppress_blank(false);
+    params.set_suppress_blank(true);
     params.set_translate(false);
-    params.set_temperature_inc(0.2);
-    params.set_no_speech_thold(0.90);
-    params.set_logprob_thold(-1.5);
-    params.set_entropy_thold(2.8);
+    params.set_temperature_inc(0.0);
+    params.set_no_speech_thold(if relax_thresholds { 0.99 } else { 0.95 });
+    params.set_logprob_thold(if relax_thresholds { -3.0 } else { -2.2 });
+    params.set_entropy_thold(if relax_thresholds { 3.5 } else { 3.0 });
     params.set_token_timestamps(true);
     params.set_print_special(false);
     params.set_print_progress(false);
@@ -158,15 +269,16 @@ where
         params.set_progress_callback_safe(cb);
     }
 
-    // Pad 0.75s trailing silence (16kHz) so trailing words are never clipped by chunk end
-    let mut padded_samples = Vec::with_capacity(samples.len() + 12_000);
+    // Pad 0.6s trailing silence (16kHz) so trailing words are never clipped by chunk end
+    let mut padded_samples = Vec::with_capacity(samples.len() + 9_600);
     padded_samples.extend_from_slice(samples);
-    padded_samples.resize(samples.len() + 12_000, 0.0f32);
+    padded_samples.resize(samples.len() + 9_600, 0.0f32);
 
     state
         .full(params, &padded_samples)
         .map_err(|e| format!("خطا در پردازش گفتار توسط مدل: {e}"))?;
 
+    let max_audio_sec = samples.len() as f64 / 16_000.0;
     let n = state
         .full_n_segments()
         .map_err(|e| format!("خطا در خواندن تعداد سگمنت‌ها: {e}"))?;
@@ -176,8 +288,11 @@ where
         let text = state
             .full_get_segment_text(i)
             .map_err(|e| format!("خطا در خواندن متن سگمنت {i}: {e}"))?;
-        let t0 = (state.full_get_segment_t0(i).unwrap_or(0).max(0) as f64) / 100.0;
-        let t1 = (state.full_get_segment_t1(i).unwrap_or(0).max(0) as f64) / 100.0;
+        let rel_t0 = ((state.full_get_segment_t0(i).unwrap_or(0).max(0) as f64) / 100.0)
+            .min(max_audio_sec);
+        let rel_t1 = ((state.full_get_segment_t1(i).unwrap_or(0).max(0) as f64) / 100.0)
+            .min(max_audio_sec)
+            .max(rel_t0 + 0.2);
         let trimmed = text.trim();
         if trimmed.is_empty() {
             continue;
@@ -187,7 +302,7 @@ where
         let n_tokens = state.full_n_tokens(i).unwrap_or(0);
         let mut cur_word = String::new();
         let mut cur_t0: Option<f64> = None;
-        let mut cur_t1 = t0;
+        let mut cur_t1 = rel_t0;
         let mut utf8_ok = true;
 
         for j in 0..n_tokens {
@@ -215,11 +330,11 @@ where
                 continue;
             }
             if starts_new && !cur_word.is_empty() {
-                let ws = cur_t0.unwrap_or(t0);
+                let ws = cur_t0.unwrap_or(rel_t0);
                 words.push(WordTiming {
                     text: cur_word.clone(),
-                    start_sec: ws,
-                    end_sec: cur_t1.max(ws + 0.05),
+                    start_sec: offset_sec + ws,
+                    end_sec: offset_sec + cur_t1.max(ws + 0.05),
                 });
                 cur_word.clear();
                 cur_t0 = None;
@@ -232,28 +347,108 @@ where
         }
 
         if utf8_ok && !cur_word.is_empty() {
-            let ws = cur_t0.unwrap_or(t0);
+            let ws = cur_t0.unwrap_or(rel_t0);
             words.push(WordTiming {
                 text: cur_word,
-                start_sec: ws,
-                end_sec: cur_t1.max(ws + 0.05),
+                start_sec: offset_sec + ws,
+                end_sec: offset_sec + cur_t1.max(ws + 0.05),
             });
         }
         if !utf8_ok {
             words.clear();
         }
 
+        let abs_t0 = offset_sec + rel_t0;
+        let abs_t1 = offset_sec + rel_t1;
+        let clean_words = repair_segment_words(trimmed, abs_t0, abs_t1, words);
+
         out.push(LiveSegment {
             id: format!("seg_{}", i + 1),
-            start_sec: t0,
-            end_sec: t1.max(t0 + 0.2),
+            start_sec: abs_t0,
+            end_sec: abs_t1,
             speaker: "گوینده".into(),
             text: trimmed.to_string(),
-            words,
+            words: clean_words,
         });
     }
 
     Ok(out)
+}
+
+#[cfg(any(feature = "whisper-cpu", feature = "whisper-vulkan", feature = "whisper-cuda"))]
+pub fn transcribe_pcm_with_context<F>(
+    ctx: &WhisperContext,
+    samples: &[f32],
+    language: &str,
+    on_progress: Option<F>,
+) -> Result<Vec<LiveSegment>, String>
+where
+    F: FnMut(i32) + 'static,
+{
+    let mut segments = run_whisper_pass(ctx, samples, 0.0, language, false, on_progress)?;
+    let total_sec = samples.len() as f64 / 16_000.0;
+
+    // Detect & recover skipped spoken passages (gaps >= 3.5s where real voice energy exists)
+    if total_sec >= 4.0 && !segments.is_empty() {
+        let mut gaps: Vec<(f64, f64)> = Vec::new();
+        if segments[0].start_sec >= 3.5 {
+            gaps.push((0.0, segments[0].start_sec));
+        }
+        for pair in segments.windows(2) {
+            let g0 = pair[0].end_sec;
+            let g1 = pair[1].start_sec;
+            if g1 - g0 >= 3.5 {
+                gaps.push((g0, g1));
+            }
+        }
+        let tail_start = segments[segments.len() - 1].end_sec;
+        if total_sec - tail_start >= 3.5 {
+            gaps.push((tail_start, total_sec));
+        }
+
+        let mut recovered: Vec<LiveSegment> = Vec::new();
+        for (g0, g1) in gaps {
+            let s_idx = ((g0 * 16_000.0) as usize).min(samples.len());
+            let e_idx = ((g1 * 16_000.0) as usize).min(samples.len());
+            if e_idx <= s_idx + 16_000 {
+                continue;
+            }
+            if compute_rms(&samples[s_idx..e_idx]) < 0.010 {
+                continue; // Genuine silence — leave untouched for [pause HH:MM:SS]
+            }
+            let pad_s = g0.max(0.0);
+            let pad_e = g1.min(total_sec);
+            let ps = (pad_s * 16_000.0) as usize;
+            let pe = (pad_e * 16_000.0) as usize;
+            if pe <= ps {
+                continue;
+            }
+            if let Ok(extra) = run_whisper_pass::<fn(i32)>(
+                ctx,
+                &samples[ps..pe],
+                pad_s,
+                language,
+                true,
+                None,
+            ) {
+                for seg in extra {
+                    if !seg.text.trim().is_empty() {
+                        recovered.push(seg);
+                    }
+                }
+            }
+        }
+
+        if !recovered.is_empty() {
+            segments.extend(recovered);
+            segments.sort_by(|a, b| a.start_sec.partial_cmp(&b.start_sec).unwrap_or(std::cmp::Ordering::Equal));
+            for (idx, seg) in segments.iter_mut().enumerate() {
+                seg.id = format!("seg_{}", idx + 1);
+            }
+        }
+    }
+
+    Ok(segments)
 }
 
 #[cfg(any(feature = "whisper-cpu", feature = "whisper-vulkan", feature = "whisper-cuda"))]

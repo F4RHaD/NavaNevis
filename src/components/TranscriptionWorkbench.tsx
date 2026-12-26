@@ -449,6 +449,24 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
     }
   }, [playbackRate, mediaUrl]);
 
+  // Smooth 60fps playback clock so word highlighting never trails behind fast Persian speech
+  useEffect(() => {
+    if (!isPlaying) return;
+    let rafId = 0;
+    const tick = () => {
+      const el = mediaRef.current;
+      if (el && !el.paused) {
+        const t = el.currentTime;
+        setCurrentTime(t);
+        rafId = window.requestAnimationFrame(tick);
+      }
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [isPlaying]);
+
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     listenTranscriptionProgress((payload) => {
@@ -1218,121 +1236,17 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
           />
         )}
 
+        {/* Sleek Header Row: Workflow Label + Reset Action */}
         <div className="flex flex-wrap items-center justify-between gap-3">
-          {/* 4-Step Pipeline: 1 Select File > 2 Start Transcribe > 3 Apply Rules (+ Style Shortcut) > 4 Export */}
-          <nav
-            aria-label="مراحل کار با فایل"
-            className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0 max-w-full"
-          >
-            {/* Step 1: Select File */}
-            <button
-              type="button"
-              onClick={handlePickFileTrigger}
-              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs sm:text-sm font-medium cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
-                mediaName
-                  ? 'border-sky-500/70 bg-sky-500/15 dark:bg-sky-500/20 text-sky-900 dark:text-sky-100'
-                  : 'border-slate-300/80 dark:border-white/15 bg-white/80 dark:bg-white/5 hover:bg-white dark:hover:bg-white/10 text-slate-900 dark:text-zinc-100'
-              }`}
-            >
-              <span
-                className={`w-5 h-5 rounded-md inline-flex items-center justify-center text-[11px] font-bold shrink-0 ${
-                  mediaName
-                    ? 'bg-sky-600 text-white'
-                    : 'bg-slate-200 dark:bg-white/15 text-slate-700 dark:text-zinc-200'
-                }`}
-              >
-                {mediaName ? <Check className="w-3.5 h-3.5" /> : '۱'}
-              </span>
-              <FileAudio className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
-              <span>انتخاب فایل</span>
-            </button>
+          <div className="flex items-center gap-2.5 min-w-0">
+            <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-zinc-100">
+              مراحل تبدیل فایل
+            </h2>
+            <span className="text-xs text-slate-500 dark:text-zinc-400 hidden sm:inline">
+              · از انتخاب صدا تا دریافت خروجی Word
+            </span>
+          </div>
 
-            <ChevronLeft className="w-4 h-4 text-slate-400 dark:text-zinc-500 shrink-0 hidden sm:block" />
-
-            {/* Step 2: Start Transcription */}
-            <button
-              type="button"
-              disabled={isTranscribing}
-              onClick={handleStartTranscription}
-              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium shadow-sm transition-colors whitespace-nowrap shrink-0 ${
-                hasTranscribedCurrentFile
-                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                  : 'bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white'
-              }`}
-            >
-              <span className="w-5 h-5 rounded-md bg-white/20 inline-flex items-center justify-center text-[11px] font-bold shrink-0">
-                {hasTranscribedCurrentFile ? <Check className="w-3.5 h-3.5" /> : '۲'}
-              </span>
-              <Wand2 className="w-4 h-4 shrink-0" />
-              <span>{isTranscribing ? 'در حال تبدیل...' : 'شروع تبدیل'}</span>
-            </button>
-
-            <ChevronLeft className="w-4 h-4 text-slate-400 dark:text-zinc-500 shrink-0 hidden sm:block" />
-
-            {/* Step 3: Apply Style Guide Rules + Style Settings Shortcut */}
-            <div className="inline-flex items-stretch rounded-xl border border-slate-300/80 dark:border-white/15 bg-white/75 dark:bg-white/5 overflow-visible shrink-0 max-w-full">
-              <button
-                type="button"
-                onClick={handleApplyRules}
-                className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-r-xl text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
-                  hasAppliedRules
-                    ? 'bg-sky-500/12 text-sky-900 dark:text-sky-100'
-                    : 'hover:bg-white dark:hover:bg-white/10 text-slate-900 dark:text-zinc-100'
-                }`}
-              >
-                <span
-                  className={`w-5 h-5 rounded-md inline-flex items-center justify-center text-[11px] font-bold shrink-0 ${
-                    hasAppliedRules
-                      ? 'bg-sky-600 text-white'
-                      : 'bg-slate-200 dark:bg-white/15 text-slate-700 dark:text-zinc-200'
-                  }`}
-                >
-                  {hasAppliedRules ? <Check className="w-3.5 h-3.5" /> : '۳'}
-                </span>
-                <Sparkles className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
-                <span>اعمال قواعد</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={onOpenStyleSettings}
-                aria-label="میانبر تنظیمات شیوه‌نامه"
-                className="group/tip relative inline-flex items-center gap-1 px-2.5 py-2 rounded-l-xl border-r border-slate-300/75 dark:border-white/15 text-xs text-slate-600 dark:text-zinc-300 hover:text-sky-700 dark:hover:text-sky-300 hover:bg-sky-50/75 dark:hover:bg-sky-950/40 transition-colors whitespace-nowrap"
-              >
-                <SlidersHorizontal className="w-3.5 h-3.5" />
-                <span className="hidden md:inline">تنظیمات شیوه‌نامه</span>
-                <span
-                  role="tooltip"
-                  className="pointer-events-none hidden group-hover/tip:block group-focus-visible/tip:block absolute top-full mt-2 left-0 z-50 w-56 max-w-[calc(100vw-2rem)] rounded-xl bg-slate-900 text-white text-[11px] leading-5 p-2.5 shadow-xl text-right whitespace-normal"
-                >
-                  میانبر مستقیم به تنظیمات شیوه‌نامه GoTranscript (زمان‌نما، اعداد، جداکننده هزارگان و نیم‌فاصله)
-                </span>
-              </button>
-            </div>
-
-            <ChevronLeft className="w-4 h-4 text-slate-400 dark:text-zinc-500 shrink-0 hidden sm:block" />
-
-            {/* Step 4: Export DOCX (auto-opens on Windows) */}
-            <button
-              type="button"
-              onClick={handleExportDocx}
-              className="group/tip relative inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-900 dark:bg-zinc-100 text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-white text-xs sm:text-sm font-medium shadow-sm transition-colors whitespace-nowrap shrink-0"
-            >
-              <span className="w-5 h-5 rounded-md bg-white/15 dark:bg-slate-900/15 inline-flex items-center justify-center text-[11px] font-bold shrink-0">
-                {hasExportedCurrentFile ? <Check className="w-3.5 h-3.5" /> : '۴'}
-              </span>
-              <Download className="w-4 h-4 shrink-0" />
-              <span>خروجی DOCX</span>
-              <span
-                role="tooltip"
-                className="pointer-events-none hidden group-hover/tip:block group-focus-visible/tip:block absolute top-full mt-2 left-0 z-50 w-56 max-w-[calc(100vw-2rem)] rounded-xl bg-slate-900 text-white text-[11px] leading-5 p-2.5 shadow-xl text-right whitespace-normal"
-              >
-                ذخیره فایل Word استاندارد و باز کردن خودکار آن پس از ذخیره
-              </span>
-            </button>
-          </nav>
-
-          {/* Reset Workspace for Next File */}
           <button
             type="button"
             onClick={handleResetWorkspaceForNextFile}
@@ -1348,6 +1262,173 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
             </span>
           </button>
         </div>
+
+        {/* Sleek Spacious 4-Step Pipeline Grid (RTL: 1 -> 2 -> 3 -> 4) */}
+        <nav
+          aria-label="مراحل کار با فایل"
+          className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 lg:gap-5 min-w-0 w-full"
+        >
+          {/* Step 1: Select File */}
+          <div className="relative flex items-stretch min-w-0">
+            <button
+              type="button"
+              onClick={handlePickFileTrigger}
+              className={`w-full min-h-[82px] flex items-center gap-3.5 p-3.5 sm:p-4 rounded-2xl border text-right transition-all cursor-pointer ${
+                mediaName
+                  ? 'border-sky-500/75 bg-sky-500/12 dark:bg-sky-500/18 text-sky-950 dark:text-sky-50 shadow-sm'
+                  : 'border-slate-300/80 dark:border-white/15 bg-white/80 dark:bg-white/[0.04] hover:border-sky-400/70 hover:bg-white dark:hover:bg-white/[0.07] text-slate-900 dark:text-zinc-100'
+              }`}
+            >
+              <span
+                className={`w-10 h-10 rounded-xl inline-flex items-center justify-center text-sm font-bold shrink-0 transition-colors ${
+                  mediaName
+                    ? 'bg-sky-600 text-white shadow-sm'
+                    : 'bg-sky-500/12 dark:bg-sky-500/20 text-sky-700 dark:text-sky-300'
+                }`}
+              >
+                {mediaName ? <Check className="w-5 h-5" /> : '۱'}
+              </span>
+              <span className="flex flex-col items-start min-w-0 flex-1 gap-0.5">
+                <span className="inline-flex items-center gap-1.5 text-sm sm:text-[15px] font-bold whitespace-nowrap">
+                  <FileAudio className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                  <span>انتخاب فایل</span>
+                </span>
+                <span className="text-[11px] text-slate-500 dark:text-zinc-400 truncate max-w-full">
+                  {mediaName ? mediaName : 'MP3، WAV، M4A، MP4، MKV'}
+                </span>
+              </span>
+            </button>
+            <span
+              aria-hidden="true"
+              className="hidden lg:inline-flex items-center justify-center w-6 h-6 rounded-full bg-white/95 dark:bg-zinc-900 border border-slate-200/90 dark:border-white/15 shadow-sm text-slate-500 dark:text-zinc-400 absolute -left-[22px] top-1/2 -translate-y-1/2 z-10 pointer-events-none"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </span>
+          </div>
+
+          {/* Step 2: Start Transcription */}
+          <div className="relative flex items-stretch min-w-0">
+            <button
+              type="button"
+              disabled={isTranscribing}
+              onClick={handleStartTranscription}
+              className={`w-full min-h-[82px] flex items-center gap-3.5 p-3.5 sm:p-4 rounded-2xl border text-right transition-all shadow-sm disabled:opacity-65 ${
+                hasTranscribedCurrentFile
+                  ? 'border-emerald-500/70 bg-emerald-600 hover:bg-emerald-700 text-white'
+                  : 'border-sky-600 bg-sky-600 hover:bg-sky-700 text-white'
+              }`}
+            >
+              <span className="w-10 h-10 rounded-xl bg-white/20 inline-flex items-center justify-center text-sm font-bold shrink-0">
+                {hasTranscribedCurrentFile ? <Check className="w-5 h-5" /> : '۲'}
+              </span>
+              <span className="flex flex-col items-start min-w-0 flex-1 gap-0.5">
+                <span className="inline-flex items-center gap-1.5 text-sm sm:text-[15px] font-bold whitespace-nowrap">
+                  <Wand2 className="w-4 h-4 shrink-0" />
+                  <span>{isTranscribing ? 'در حال تبدیل...' : 'شروع تبدیل'}</span>
+                </span>
+                <span className="text-[11px] text-white/85 truncate max-w-full">
+                  {isTranscribing
+                    ? `${progressInfo?.percent ?? 0}٪ در حال پردازش`
+                    : hasTranscribedCurrentFile
+                      ? 'تبدیل تکمیل شد'
+                      : 'تبدیل آفلاین گفتار به متن'}
+                </span>
+              </span>
+            </button>
+            <span
+              aria-hidden="true"
+              className="hidden lg:inline-flex items-center justify-center w-6 h-6 rounded-full bg-white/95 dark:bg-zinc-900 border border-slate-200/90 dark:border-white/15 shadow-sm text-slate-500 dark:text-zinc-400 absolute -left-[22px] top-1/2 -translate-y-1/2 z-10 pointer-events-none"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </span>
+          </div>
+
+          {/* Step 3: Apply Rules + Direct Style Settings Shortcut */}
+          <div className="relative flex items-stretch min-w-0">
+            <div
+              className={`w-full min-h-[82px] flex flex-col justify-center gap-1.5 p-3.5 sm:p-4 rounded-2xl border transition-all ${
+                hasAppliedRules
+                  ? 'border-sky-500/70 bg-sky-500/12 dark:bg-sky-500/18 text-sky-950 dark:text-sky-50'
+                  : 'border-slate-300/80 dark:border-white/15 bg-white/80 dark:bg-white/[0.04] text-slate-900 dark:text-zinc-100'
+              }`}
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <button
+                  type="button"
+                  onClick={handleApplyRules}
+                  className="flex items-center gap-3 min-w-0 flex-1 text-right hover:opacity-85 transition-opacity"
+                >
+                  <span
+                    className={`w-10 h-10 rounded-xl inline-flex items-center justify-center text-sm font-bold shrink-0 ${
+                      hasAppliedRules
+                        ? 'bg-sky-600 text-white'
+                        : 'bg-sky-500/12 dark:bg-sky-500/20 text-sky-700 dark:text-sky-300'
+                    }`}
+                  >
+                    {hasAppliedRules ? <Check className="w-5 h-5" /> : '۳'}
+                  </span>
+                  <span className="flex flex-col items-start min-w-0 flex-1 gap-0.5">
+                    <span className="inline-flex items-center gap-1.5 text-sm sm:text-[15px] font-bold whitespace-nowrap">
+                      <Sparkles className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                      <span>اعمال قواعد</span>
+                    </span>
+                    <span className="text-[11px] text-slate-500 dark:text-zinc-400 truncate max-w-full">
+                      شیوه‌نامه و نیم‌فاصله
+                    </span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenStyleSettings}
+                  aria-label="میانبر تنظیمات شیوه‌نامه"
+                  className="group/tip relative inline-flex items-center justify-center w-8 h-8 rounded-xl border border-slate-300/70 dark:border-white/15 bg-white/85 dark:bg-white/5 hover:border-sky-400 hover:text-sky-700 dark:hover:text-sky-300 text-slate-600 dark:text-zinc-300 transition-colors shrink-0"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+                  <span
+                    role="tooltip"
+                    className="pointer-events-none hidden group-hover/tip:block group-focus-visible/tip:block absolute top-full mt-2 left-0 z-50 w-56 max-w-[calc(100vw-2rem)] rounded-xl bg-slate-900 text-white text-[11px] leading-5 p-2.5 shadow-xl text-right whitespace-normal font-normal"
+                  >
+                    میانبر مستقیم به تنظیمات شیوه‌نامه GoTranscript (زمان‌نما، اعداد، جداکننده هزارگان و نیم‌فاصله)
+                  </span>
+                </button>
+              </div>
+            </div>
+            <span
+              aria-hidden="true"
+              className="hidden lg:inline-flex items-center justify-center w-6 h-6 rounded-full bg-white/95 dark:bg-zinc-900 border border-slate-200/90 dark:border-white/15 shadow-sm text-slate-500 dark:text-zinc-400 absolute -left-[22px] top-1/2 -translate-y-1/2 z-10 pointer-events-none"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </span>
+          </div>
+
+          {/* Step 4: Export DOCX (auto-opens on Windows) */}
+          <div className="relative flex items-stretch min-w-0">
+            <button
+              type="button"
+              onClick={handleExportDocx}
+              className="group/tip relative w-full min-h-[82px] flex items-center gap-3.5 p-3.5 sm:p-4 rounded-2xl border border-slate-900 dark:border-zinc-100 bg-slate-900 dark:bg-zinc-100 text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-white text-right transition-all shadow-sm"
+            >
+              <span className="w-10 h-10 rounded-xl bg-white/15 dark:bg-slate-900/15 inline-flex items-center justify-center text-sm font-bold shrink-0">
+                {hasExportedCurrentFile ? <Check className="w-5 h-5" /> : '۴'}
+              </span>
+              <span className="flex flex-col items-start min-w-0 flex-1 gap-0.5">
+                <span className="inline-flex items-center gap-1.5 text-sm sm:text-[15px] font-bold whitespace-nowrap">
+                  <Download className="w-4 h-4 shrink-0" />
+                  <span>خروجی DOCX</span>
+                </span>
+                <span className="text-[11px] text-white/75 dark:text-slate-600 truncate max-w-full">
+                  ذخیره و باز شدن خودکار
+                </span>
+              </span>
+              <span
+                role="tooltip"
+                className="pointer-events-none hidden group-hover/tip:block group-focus-visible/tip:block absolute top-full mt-2 left-0 z-50 w-56 max-w-[calc(100vw-2rem)] rounded-xl bg-slate-900 text-white text-[11px] leading-5 p-2.5 shadow-xl text-right whitespace-normal font-normal"
+              >
+                ذخیره فایل Word استاندارد و باز کردن خودکار آن پس از ذخیره
+              </span>
+            </button>
+          </div>
+        </nav>
 
         {/* Highlighted Blue Active File Indicator or Dropzone */}
         <div
@@ -1812,7 +1893,7 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
                   isSynced={syncedSegId === seg.id}
                   isScrubbing={scrubbingSegId === seg.id}
                   playbackTimeSec={
-                    currentTime >= seg.startSec - 0.15 && currentTime <= seg.endSec + 0.15
+                    currentTime >= seg.startSec - 0.2 && currentTime <= seg.endSec + 0.35
                       ? currentTime
                       : null
                   }

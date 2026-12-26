@@ -1,6 +1,6 @@
 [package]
 name = "transync"
-version = "0.4.5"
+version = "0.4.6"
 description = "Transync — Offline GoTranscript Persian Speech-to-Text Desktop Workbench"
 authors = ["Farhad Sharafi <F.Sharafi71@gmail.com>"]
 edition = "2021"
