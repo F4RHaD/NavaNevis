@@ -836,12 +836,15 @@ export function applyRulesToSegments(
     }
     lastSpeaker = seg.speaker;
 
-    let pauseAfterSec = seg.pauseAfterSec;
     if (options.insertSilenceMarkers && i < segments.length - 1) {
       const next = segments[i + 1];
       const gap = next.startSec - seg.endSec;
       if (gap > 10) {
-        pauseAfterSec = Math.round(gap);
+        const pauseTag = `[pause ${formatTimestamp(seg.endSec)}]`;
+        const normalizedEnd = pauseTag.toLowerCase();
+        if (!text.toLowerCase().includes(normalizedEnd) && !/\[pause\s+[0-9۰-۹:]+\]\s*$/i.test(text.trim())) {
+          text = text.trim() ? `${text.trim()}\n${pauseTag}` : pauseTag;
+        }
       }
     }
 
@@ -849,7 +852,7 @@ export function applyRulesToSegments(
       ...seg,
       text,
       hasTimestamp: insertTs,
-      pauseAfterSec,
+      pauseAfterSec: undefined,
     };
 
     if (options.autoSplitLongParagraphs) {

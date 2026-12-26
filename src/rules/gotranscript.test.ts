@@ -324,16 +324,39 @@ test('Option-1 Sentence Splitter splits >500-char paragraphs at sentence end in 
   assert.equal(keptWhole.length, 1);
 });
 
-test('exportTranscriptToDocxBlob renders bold (<w:b/> and <w:bCs/>) for speaker, start/end timestamps, and [pause 00:00:02]', async () => {
+test('applyRulesToSegments inserts >10s pause into editable text without phantom badge or duplicates', () => {
+  const segs: TranscriptSegment[] = [
+    { id: '1', startSec: 0, endSec: 10, speaker: 'گوینده', text: 'بخش اول صحبت.' },
+    { id: '2', startSec: 25, endSec: 32, speaker: 'گوینده', text: 'بخش دوم بعد از سکوت.' },
+  ];
+  const opts: TranscriptionOptions = {
+    timestampPlacement: 'none',
+    timestampCadence: 'speaker_change',
+    applyPersianNumbers: true,
+    thousandsSeparator: '،',
+    applyPersianOrthography: true,
+    removeExclamationMarks: true,
+    insertSilenceMarkers: true,
+    autoSplitLongParagraphs: true,
+  };
+  const firstRun = applyRulesToSegments(segs, opts);
+  assert.equal(firstRun[0].pauseAfterSec, undefined);
+  assert.equal(firstRun[0].text, 'بخش اول صحبت.\n[pause 00:00:10]');
+
+  // Re-running rules must not duplicate [pause 00:00:10]
+  const secondRun = applyRulesToSegments(firstRun, opts);
+  assert.equal(secondRun[0].text, 'بخش اول صحبت.\n[pause 00:00:10]');
+});
+
+test('exportTranscriptToDocxBlob renders bold (<w:b/> and <w:bCs/>) for speaker, start/end timestamps, and inline/newline [pause]', async () => {
   const segs: TranscriptSegment[] = [
     {
       id: 's1',
       startSec: 0,
       endSec: 8,
       speaker: 'گوینده',
-      text: 'سلام [pause 00:00:02] و [inaudible 00:00:04] خوبی.',
+      text: 'سلام [pause 00:00:02] و [inaudible 00:00:04] خوبی.\n[pause 00:00:08]',
       hasTimestamp: true,
-      pauseAfterSec: 12,
     },
   ];
   const blobNone = await exportTranscriptToDocxBlob(segs, 'none');
@@ -350,4 +373,8 @@ test('exportTranscriptToDocxBlob renders bold (<w:b/> and <w:bCs/>) for speaker,
   const pauseIdx = xml.indexOf('[pause 00:00:02]');
   const pauseRunSlice = xml.slice(Math.max(0, pauseIdx - 250), pauseIdx);
   assert.ok(pauseRunSlice.includes('<w:b/>') && pauseRunSlice.includes('<w:bCs/>'));
+
+  const trailingPauseIdx = xml.indexOf('[pause 00:00:08]');
+  const trailingPauseSlice = xml.slice(Math.max(0, trailingPauseIdx - 250), trailingPauseIdx);
+  assert.ok(trailingPauseSlice.includes('<w:b/>') && trailingPauseSlice.includes('<w:bCs/>'));
 });

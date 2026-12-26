@@ -8,7 +8,7 @@ import type {
   TranscriptionOptions,
 } from '../types/transcription';
 
-export const APP_VERSION = '0.4.1';
+export const APP_VERSION = '0.4.2';
 
 export type TranscriptionLanguage = 'fa' | 'auto';
 
@@ -204,6 +204,14 @@ export function saveLocalSettings(settings: PersistedAppSettings): void {
   }
 }
 
+function formatLegacyPauseTime(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const h = String(Math.floor(safe / 3600)).padStart(2, '0');
+  const m = String(Math.floor((safe % 3600) / 60)).padStart(2, '0');
+  const s = String(safe % 60).padStart(2, '0');
+  return `${h}:${m}:${s}`;
+}
+
 export function loadDraftSegments(fallback: TranscriptSegment[]): TranscriptSegment[] {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return fallback;
@@ -213,7 +221,18 @@ export function loadDraftSegments(fallback: TranscriptSegment[]): TranscriptSegm
     if (!raw) return fallback;
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed) && parsed.length > 0) {
-      return parsed as TranscriptSegment[];
+      return (parsed as TranscriptSegment[]).map((seg) => {
+        if (seg.pauseAfterSec && seg.pauseAfterSec > 10) {
+          const tag = `[pause ${formatLegacyPauseTime(seg.endSec)}]`;
+          const hasTag = seg.text.toLowerCase().includes('[pause');
+          return {
+            ...seg,
+            text: hasTag ? seg.text : `${seg.text.trim()}\n${tag}`.trim(),
+            pauseAfterSec: undefined,
+          };
+        }
+        return seg;
+      });
     }
     return fallback;
   } catch {

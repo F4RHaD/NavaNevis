@@ -282,9 +282,7 @@ const DocumentLineRow = React.memo<DocumentLineProps>(
               )}
             </div>
 
-            {(isOver500 ||
-              (seg.pauseAfterSec && seg.pauseAfterSec > 10) ||
-              (isEditing && inlineTags.length > 0)) && (
+            {(isOver500 || (isEditing && inlineTags.length > 0)) && (
               <div className="flex flex-wrap items-center gap-3 mt-1.5">
                 {isOver500 && (
                   <span className="font-mono text-[11px] font-semibold text-red-600 dark:text-red-400 tabular-nums">
@@ -301,14 +299,6 @@ const DocumentLineRow = React.memo<DocumentLineProps>(
                       {tag}
                     </span>
                   ))}
-                {seg.pauseAfterSec && seg.pauseAfterSec > 10 && (
-                  <span
-                    className="font-mono text-xs font-bold text-slate-950 dark:text-white"
-                    dir="ltr"
-                  >
-                    [pause {formatTimestamp(seg.endSec)}]
-                  </span>
-                )}
               </div>
             )}
           </div>
@@ -448,7 +438,7 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
           const end = el ? el.selectionEnd : snap?.end ?? seg.text.length;
           if (typeof start === 'number' && typeof end === 'number') {
             const next = `${seg.text.slice(0, start)} ${tagText} ${seg.text.slice(end)}`
-              .replace(/\s{2,}/g, ' ')
+              .replace(/[^\S\n]{2,}/g, ' ')
               .trim();
             return { ...seg, text: next };
           }

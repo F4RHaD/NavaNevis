@@ -24,6 +24,5 @@ export const SAMPLE_TRANSCRIPT_SEGMENTS: TranscriptSegment[] = [
     speaker: 'گوینده',
     text: 'ما 12 نفر بودیم [pause 00:00:02] و شبکه بی.بی.سی هم درباره این موضوع گزارش داد (خنده).',
     hasTimestamp: true,
-    pauseAfterSec: 13,
   },
 ];
