@@ -410,7 +410,7 @@ export function normalizeAttachedMiAndHa(text: string): string {
     .replace(/\u0640/g, '')
     .replace(/\u0643/g, 'ک')
     .replace(/[\u064a\u0649]/g, 'ی')
-    .replace(/[\u064b-\u0653\u0655-\u065f\u0670]/g, '');
+    .replace(/[\u064c-\u0653\u0655-\u065f\u0670]/g, '');
 
   working = working.replace(PERSIAN_WORD_TOKEN_RE, (word, offset: number, full: string) => {
     const prevChar = offset > 0 ? full[offset - 1] : '';

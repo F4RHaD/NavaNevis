@@ -8,7 +8,7 @@ import type {
   TranscriptionOptions,
 } from '../types/transcription';
 
-export const APP_VERSION = '0.4.6';
+export const APP_VERSION = '0.4.7';
 
 export type TranscriptionLanguage = 'fa' | 'auto';
 
@@ -36,6 +36,7 @@ export const DEFAULT_TRANSCRIPTION_OPTIONS: TranscriptionOptions = {
   applyPersianNumbers: true,
   thousandsSeparator: '،',
   applyPersianOrthography: true,
+  applyPersianTanween: true,
   removeExclamationMarks: true,
   insertSilenceMarkers: true,
   autoSplitLongParagraphs: true,
@@ -137,6 +138,10 @@ export function sanitizePersistedSettings(
       typeof rawOpts.applyPersianOrthography === 'boolean'
         ? rawOpts.applyPersianOrthography
         : fallback.options.applyPersianOrthography,
+    applyPersianTanween:
+      typeof rawOpts.applyPersianTanween === 'boolean'
+        ? rawOpts.applyPersianTanween
+        : fallback.options.applyPersianTanween,
     removeExclamationMarks:
       typeof rawOpts.removeExclamationMarks === 'boolean'
         ? rawOpts.removeExclamationMarks

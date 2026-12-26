@@ -5,6 +5,7 @@ import {
   applyFormalPersianRegister,
   applyGoTranscriptOrthography,
   applyPersianNumbersAndUnits,
+  applyPersianTanween,
   applyRulesToSegments,
   applyTransformToTextSelection,
   coalesceWhisperSegmentsIntoParagraphs,
@@ -12,6 +13,7 @@ import {
   countWords,
   extractBasename,
   findActiveWordIndex,
+  findMissingTanweenWords,
   findSegmentForTime,
   findWordTimingAtCharOffset,
   formatTimestamp,
@@ -19,6 +21,7 @@ import {
   isSupportedMediaFilename,
   matchCatalogModel,
   mergeSegmentWithNext,
+  normalizeBilingualEnglishTerms,
   renameSpeakerInSegments,
   resolveSegmentWordTimings,
   splitSegmentAtCursor,
@@ -124,6 +127,7 @@ test('sanitizePersistedSettings preserves valid user choices including thousands
         timestampCadence: 'every_30s',
         applyPersianNumbers: false,
         thousandsSeparator: '٫',
+        applyPersianTanween: false,
         autoSplitLongParagraphs: false,
       },
     },
@@ -140,6 +144,7 @@ test('sanitizePersistedSettings preserves valid user choices including thousands
   assert.equal(valid.options.timestampCadence, 'every_30s');
   assert.equal(valid.options.applyPersianNumbers, false);
   assert.equal(valid.options.thousandsSeparator, '٫');
+  assert.equal(valid.options.applyPersianTanween, false);
   assert.equal(valid.options.autoSplitLongParagraphs, false);
 
   const corrupt = sanitizePersistedSettings(
@@ -151,6 +156,7 @@ test('sanitizePersistedSettings preserves valid user choices including thousands
   assert.equal(corrupt.seekStepSeconds, 5);
   assert.equal(corrupt.options.timestampPlacement, 'none');
   assert.equal(corrupt.options.thousandsSeparator, '،');
+  assert.equal(corrupt.options.applyPersianTanween, true);
   assert.equal(corrupt.options.autoSplitLongParagraphs, true);
   assert.equal(corrupt.selectedModelId, 'givia-whisper-v3-turbo-fa-f16');
 });
@@ -337,6 +343,7 @@ test('Option-1 Paragraph Splitter splits >500-char punctuated AND 1200-word unpu
     applyPersianNumbers: true,
     thousandsSeparator: '،',
     applyPersianOrthography: true,
+    applyPersianTanween: true,
     removeExclamationMarks: true,
     insertSilenceMarkers: true,
     autoSplitLongParagraphs: false,
@@ -358,6 +365,7 @@ test('applyRulesToSegments inserts >10s pause into editable text without phantom
     applyPersianNumbers: true,
     thousandsSeparator: '،',
     applyPersianOrthography: true,
+    applyPersianTanween: true,
     removeExclamationMarks: true,
     insertSilenceMarkers: true,
     autoSplitLongParagraphs: true,
@@ -532,4 +540,64 @@ test('wordTiming tokenizes bracket tags separately and tracks active word monoto
     `Expected repaired endSec to reach paragraph end ~22, got ${repaired[repaired.length - 1].endSec}`,
   );
   assert.equal(findActiveWordIndex(repaired, 21.8), repaired.length - 1);
+});
+
+test('Persian tanween rule adds ـً accurately, preserves existing tanween, and skips ambiguous words', () => {
+  const input =
+    'مثلا حتما دقیقا کاملا اصلا واقعا معمولا قبلا بعدا لطفا اتفاقا فورا نسبتا کلا، ولی فردا و جدا و مینا و تنها و معنا و ابتدا و علما و آشکارا و استثنا تغییر نکنند. همچنین مثلاً دوباره خراب نشود.';
+  const out = applyPersianTanween(input);
+  assert.match(out, /مثلاً حتماً دقیقاً کاملاً اصلاً واقعاً معمولاً قبلاً بعداً لطفاً اتفاقاً فوراً نسبتاً کلاً/);
+  assert.match(out, /ولی فردا و جدا و مینا و تنها و معنا و ابتدا و علما و آشکارا و استثنا/);
+  assert.equal(out.includes('مثلاًً'), false);
+  assert.equal(out.includes('فرداً'), false);
+  assert.equal(out.includes('جداً'), false);
+
+  // Orthography must NOT strip tanween (U+064B)
+  const orthoKeep = applyGoTranscriptOrthography('مثلاً من می‌گفتم و حتماً انجام می‌دهم.');
+  assert.match(orthoKeep, /مثلاً/);
+  assert.match(orthoKeep, /حتماً/);
+
+  // Compliance warning fires on missing tanween and clears once normalized
+  const missing = findMissingTanweenWords('مثلا و دقیقا آماده بودیم.');
+  assert.deepEqual(missing, ['مثلا', 'دقیقا']);
+  const warnIssues = validateDocumentCompliance([
+    { id: 't1', startSec: 0, endSec: 4, speaker: 'گوینده', text: 'مثلا این مورد خوب است.' },
+  ]);
+  assert.ok(warnIssues.some((i) => i.ruleCode === 'ORTHOGRAPHY_TANWEEN'));
+
+  const applied = applyRulesToSegments(
+    [{ id: 't1', startSec: 0, endSec: 4, speaker: 'گوینده', text: 'مثلا در یوتیوب و اینستاگرام و گوگل دات کام دیدم.' }],
+    {
+      timestampPlacement: 'none',
+      timestampCadence: 'speaker_change',
+      applyPersianNumbers: true,
+      thousandsSeparator: '،',
+      applyPersianOrthography: true,
+      applyPersianTanween: true,
+      removeExclamationMarks: true,
+      insertSilenceMarkers: true,
+      autoSplitLongParagraphs: true,
+    },
+    { bilingualEnglish: true },
+  );
+  assert.match(applied[0].text, /مثلاً در YouTube و Instagram و Google\.com دیدم\./);
+  const afterIssues = validateDocumentCompliance(applied);
+  assert.equal(afterIssues.some((i) => i.ruleCode === 'ORTHOGRAPHY_TANWEEN'), false);
+});
+
+test('normalizeBilingualEnglishTerms converts websites, social media, and spoken domains without touching Persian verbs', () => {
+  const input =
+    'در یوتیوب، اینستاگرام، تلگرام، واتس‌اپ، فیس‌بوک، تیک‌تاک، لینکدین، چت جی پی تی و گوترنسکریپت فعال است. آدرس گوگل دات کام است و روی تصویر زوم کنید.';
+  const out = normalizeBilingualEnglishTerms(input);
+  assert.match(out, /YouTube/);
+  assert.match(out, /Instagram/);
+  assert.match(out, /Telegram/);
+  assert.match(out, /WhatsApp/);
+  assert.match(out, /Facebook/);
+  assert.match(out, /TikTok/);
+  assert.match(out, /LinkedIn/);
+  assert.match(out, /ChatGPT/);
+  assert.match(out, /GoTranscript/);
+  assert.match(out, /Google\.com/);
+  assert.match(out, /زوم کنید/);
 });

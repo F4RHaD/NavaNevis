@@ -74,6 +74,7 @@ interface Props {
   onOpenStyleSettings: () => void;
   backend: ComputeBackend;
   transcriptionLanguage: string;
+  onToggleTranscriptionLanguage: () => void;
   autoApplyRulesAfterTranscribe: boolean;
   seekStepSeconds: 3 | 5 | 10;
 }
@@ -373,6 +374,7 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
   onOpenStyleSettings,
   backend,
   transcriptionLanguage,
+  onToggleTranscriptionLanguage,
   autoApplyRulesAfterTranscribe,
   seekStepSeconds,
 }) => {
@@ -864,7 +866,9 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
         autoSplitLongParagraphs: options.autoSplitLongParagraphs,
       });
       const formatted = autoApplyRulesAfterTranscribe
-        ? applyRulesToSegments(coalesced, options)
+        ? applyRulesToSegments(coalesced, options, {
+            bilingualEnglish: transcriptionLanguage === 'auto',
+          })
         : coalesced;
       setSegments(formatted);
       setActiveSegId(formatted[0]?.id ?? null);
@@ -997,10 +1001,17 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
   }, []);
 
   const handleApplyRules = () => {
+    const isBilingual = transcriptionLanguage === 'auto';
     pushUndoSnapshot(segments);
-    setSegments((prev) => applyRulesToSegments(prev, options));
+    setSegments((prev) =>
+      applyRulesToSegments(prev, options, { bilingualEnglish: isBilingual }),
+    );
     setHasAppliedRules(true);
-    setStatusMessage('قواعد قطعی شیوه‌نامه GoTranscript (اعداد، درصد، املای هی و نیم‌فاصله) اعمال شد.');
+    setStatusMessage(
+      isBilingual
+        ? 'قواعد GoTranscript (اعداد، درصد، نیم‌فاصله، تنوین و نام‌های انگلیسی سایت‌ها و شبکه‌های اجتماعی) اعمال شد.'
+        : 'قواعد قطعی شیوه‌نامه GoTranscript (اعداد، درصد، املای هی، نیم‌فاصله و تنوین) اعمال شد.',
+    );
   };
 
   const handleResetWorkspaceForNextFile = () => {
@@ -1222,7 +1233,7 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
     >
       {/* 4-Step Guided Workflow Header & Active Media Drop Surface */}
       <section
-        className={`rounded-2xl p-4 sm:p-5 space-y-3.5 transition-all glass-surface ${
+        className={`relative z-30 rounded-2xl p-4 sm:p-5 space-y-3.5 transition-all glass-surface ${
           isDraggingOver ? 'ring-2 ring-sky-500/70' : ''
         }`}
       >
@@ -1236,7 +1247,7 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
           />
         )}
 
-        {/* Sleek Header Row: Workflow Label + Reset Action */}
+        {/* Sleek Header Row: Workflow Label + iOS Bilingual Toggle + New File Icon */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-zinc-100">
@@ -1247,20 +1258,89 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
             </span>
           </div>
 
-          <button
-            type="button"
-            onClick={handleResetWorkspaceForNextFile}
-            className="group/tip relative inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-rose-300/80 dark:border-rose-800/70 bg-rose-50/75 dark:bg-rose-950/30 hover:bg-rose-100/85 dark:hover:bg-rose-950/50 text-xs font-medium text-rose-800 dark:text-rose-200 transition-colors whitespace-nowrap shrink-0"
-          >
-            <FilePlus2 className="w-4 h-4 shrink-0" />
-            <span>پاک کردن و فایل بعدی</span>
-            <span
-              role="tooltip"
-              className="pointer-events-none hidden group-hover/tip:block group-focus-visible/tip:block absolute top-full mt-2 left-0 z-50 w-60 max-w-[calc(100vw-2rem)] rounded-xl bg-slate-900 text-white text-[11px] leading-5 p-2.5 shadow-xl text-right whitespace-normal"
+          <div className="flex items-center gap-2.5 shrink-0">
+            {/* iOS-Style Bilingual Persian + English Auto-Detect Toggle */}
+            {(() => {
+              const isBilingual = transcriptionLanguage === 'auto';
+              const isMultilingualModel = selectedModel.repoId === 'ggerganov/whisper.cpp';
+              return (
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={isBilingual}
+                  aria-label="تشخیص خودکار فارسی و انگلیسی"
+                  onClick={onToggleTranscriptionLanguage}
+                  className={`group/tip relative inline-flex items-center gap-2.5 px-3 py-1.5 rounded-xl border transition-colors cursor-pointer whitespace-nowrap ${
+                    isBilingual
+                      ? 'border-emerald-400/75 dark:border-emerald-600/70 bg-emerald-50/75 dark:bg-emerald-950/35 text-emerald-900 dark:text-emerald-100'
+                      : 'border-slate-300/80 dark:border-white/15 bg-white/75 dark:bg-white/[0.05] hover:bg-white dark:hover:bg-white/[0.09] text-slate-700 dark:text-zinc-200'
+                  }`}
+                >
+                  <span className="text-xs font-medium inline-flex items-center gap-1.5">
+                    <span>دوزبانه</span>
+                    <span
+                      dir="ltr"
+                      className={`text-[10px] font-bold tracking-tight ${
+                        isBilingual
+                          ? 'text-emerald-700 dark:text-emerald-300'
+                          : 'text-slate-500 dark:text-zinc-400'
+                      }`}
+                    >
+                      FA/EN
+                    </span>
+                  </span>
+
+                  <span
+                    dir="ltr"
+                    aria-hidden="true"
+                    className={`relative inline-flex items-center w-10 h-5.5 rounded-full transition-colors duration-200 shrink-0 ${
+                      isBilingual ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-zinc-600'
+                    }`}
+                  >
+                    <span
+                      className={`w-[18px] h-[18px] rounded-full bg-white shadow-sm transition-transform duration-200 ${
+                        isBilingual ? 'translate-x-[20px]' : 'translate-x-[2px]'
+                      }`}
+                    />
+                  </span>
+
+                  <span
+                    role="tooltip"
+                    className="pointer-events-none hidden group-hover/tip:block absolute top-full mt-2 left-0 z-50 w-72 max-w-[calc(100vw-2rem)] rounded-xl bg-slate-900 text-white text-[11px] leading-5 p-3 shadow-xl text-right whitespace-normal font-normal"
+                  >
+                    <span className="font-semibold block mb-1">
+                      تشخیص خودکار همزمان فارسی و انگلیسی ({isBilingual ? 'روشن' : 'خاموش'})
+                    </span>
+                    <span className="block text-slate-200">
+                      هنگام تبدیل صوت، تشخیص زبان را در پنجره‌های کوتاه تازه می‌کند تا جملات انگلیسی، نام سایت‌ها و شبکه‌های اجتماعی (مثل <span dir="ltr" className="inline-block">YouTube</span>، <span dir="ltr" className="inline-block">Instagram</span>، <span dir="ltr" className="inline-block">Google</span> و «<span dir="ltr" className="inline-block">Is that you?</span>») به حروف انگلیسی نوشته شوند.
+                    </span>
+                    {!isMultilingualModel && (
+                      <span className="block mt-1.5 pt-1.5 border-t border-white/15 text-amber-300">
+                        نکته: برای بهترین دقت روی جملات کامل انگلیسی، مدل رسمی OpenAI (<span dir="ltr" className="inline-block">Large-v3-Turbo</span> یا <span dir="ltr" className="inline-block">Large-v3</span>) را از تنظیمات ← مدیریت مدل‌ها انتخاب کنید.
+                      </span>
+                    )}
+                  </span>
+                </button>
+              );
+            })()}
+
+            {/* Compact New File Icon Button */}
+            <button
+              type="button"
+              onClick={handleResetWorkspaceForNextFile}
+              aria-label="فایل جدید — پاک کردن متن و فایل فعلی"
+              className="group/tip relative inline-flex items-center justify-center w-9 h-9 rounded-xl border border-rose-300/80 dark:border-rose-800/70 bg-rose-50/75 dark:bg-rose-950/30 hover:bg-rose-100/85 dark:hover:bg-rose-950/50 text-rose-700 dark:text-rose-200 transition-colors shrink-0 cursor-pointer"
             >
-              متن فعلی و فایل بارگذاری‌شده را پاک می‌کند تا محیط برای فایل بعدی آماده شود.
-            </span>
-          </button>
+              <FilePlus2 className="w-4 h-4 shrink-0" />
+              <span
+                role="tooltip"
+                className="pointer-events-none hidden group-hover/tip:block absolute top-full mt-2 left-0 z-50 w-56 max-w-[calc(100vw-2rem)] rounded-xl bg-slate-900 text-white text-[11px] leading-5 p-2.5 shadow-xl text-right whitespace-normal font-normal"
+              >
+                <span className="font-semibold block" dir="ltr">New File</span>
+                متن فعلی و فایل بارگذاری‌شده را پاک می‌کند تا محیط برای فایل بعدی آماده شود.
+              </span>
+            </button>
+          </div>
         </div>
 
         {/* Sleek Spacious 4-Step Pipeline Grid (RTL: 1 -> 2 -> 3 -> 4) */}

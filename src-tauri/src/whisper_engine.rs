@@ -215,6 +215,64 @@ fn compute_rms(samples: &[f32]) -> f32 {
 }
 
 #[cfg(any(feature = "whisper-cpu", feature = "whisper-vulkan", feature = "whisper-cuda"))]
+const BILINGUAL_INITIAL_PROMPT: &str = "متن دوزبانه فارسی و انگلیسی. مثلاً، حتماً، دقیقاً، کاملاً. YouTube, Instagram, Google, Telegram, WhatsApp, Facebook, LinkedIn, TikTok, GitHub, ChatGPT, GoTranscript, example.com. English stays in English: Is that you?";
+
+#[cfg(any(feature = "whisper-cpu", feature = "whisper-vulkan", feature = "whisper-cuda"))]
+fn is_auto_language(language: &str) -> bool {
+    let trimmed = language.trim();
+    trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto")
+}
+
+#[cfg(any(feature = "whisper-cpu", feature = "whisper-vulkan", feature = "whisper-cuda"))]
+fn plan_bilingual_windows(samples: &[f32]) -> Vec<(usize, usize)> {
+    const SR: usize = 16_000;
+    const SINGLE_MAX: usize = 28 * SR;
+    const MIN_WIN: usize = 14 * SR;
+    const MAX_WIN: usize = 25 * SR;
+    const VALLEY_LEN: usize = (SR as f64 * 0.35) as usize;
+    const STEP: usize = (SR as f64 * 0.15) as usize;
+
+    let total = samples.len();
+    if total == 0 {
+        return Vec::new();
+    }
+    if total <= SINGLE_MAX {
+        return vec![(0, total)];
+    }
+
+    let mut windows = Vec::new();
+    let mut cursor = 0usize;
+    while cursor < total {
+        if total - cursor <= SINGLE_MAX {
+            windows.push((cursor, total));
+            break;
+        }
+        let search_start = (cursor + MIN_WIN).min(total);
+        let search_end = (cursor + MAX_WIN).min(total.saturating_sub(VALLEY_LEN));
+        let mut best_split = (cursor + 21 * SR).min(total);
+        let mut best_rms = f32::MAX;
+
+        let mut pos = search_start;
+        while pos <= search_end {
+            let rms = compute_rms(&samples[pos..(pos + VALLEY_LEN).min(total)]);
+            if rms < best_rms {
+                best_rms = rms;
+                best_split = pos + VALLEY_LEN / 2;
+            }
+            pos += STEP;
+        }
+
+        if best_split <= cursor {
+            best_split = (cursor + 21 * SR).min(total);
+        }
+        windows.push((cursor, best_split));
+        cursor = best_split;
+    }
+
+    windows
+}
+
+#[cfg(any(feature = "whisper-cpu", feature = "whisper-vulkan", feature = "whisper-cuda"))]
 fn run_whisper_pass<F>(
     ctx: &WhisperContext,
     samples: &[f32],
@@ -232,13 +290,16 @@ where
         .create_state()
         .map_err(|e| format!("خطا در ساخت WhisperState: {e}"))?;
 
+    let bilingual_auto = is_auto_language(language);
+
     // BeamSearch drastically improves Persian lexical accuracy (e.g. idioms) over Greedy
     let mut params = FullParams::new(SamplingStrategy::BeamSearch {
         beam_size: 5,
         patience: -1.0,
     });
-    if language.trim().eq_ignore_ascii_case("auto") || language.trim().is_empty() {
+    if bilingual_auto {
         params.set_language(None);
+        params.set_initial_prompt(BILINGUAL_INITIAL_PROMPT);
     } else {
         params.set_language(Some(language));
     }
@@ -249,8 +310,9 @@ where
         .clamp(1, 8) as i32;
     params.set_n_threads(threads);
 
-    // Deterministic decoding (no high-temp random resampling that garbles Persian words)
-    params.set_no_context(relax_thresholds);
+    // Deterministic decoding (no high-temp random resampling that garbles Persian words).
+    // In bilingual auto mode, disable cross-chunk prompt lock so English sentences switch script immediately.
+    params.set_no_context(relax_thresholds || bilingual_auto);
     params.set_split_on_word(true);
     params.set_max_len(0);
     params.set_suppress_blank(true);
@@ -383,10 +445,64 @@ pub fn transcribe_pcm_with_context<F>(
     on_progress: Option<F>,
 ) -> Result<Vec<LiveSegment>, String>
 where
-    F: FnMut(i32) + 'static,
+    F: FnMut(i32) + Send + 'static,
 {
-    let mut segments = run_whisper_pass(ctx, samples, 0.0, language, false, on_progress)?;
+    let total_samples = samples.len().max(1);
     let total_sec = samples.len() as f64 / 16_000.0;
+    let bilingual_auto = is_auto_language(language);
+
+    let mut segments: Vec<LiveSegment> = if bilingual_auto && total_sec > 28.0 {
+        let windows = plan_bilingual_windows(samples);
+        let shared_cb = on_progress.map(|cb| std::sync::Arc::new(std::sync::Mutex::new(cb)));
+        let mut combined: Vec<LiveSegment> = Vec::new();
+
+        for (ws, we) in windows {
+            let slice = &samples[ws..we];
+            let win_offset_sec = ws as f64 / 16_000.0;
+            let win_len = (we - ws) as f64;
+            let base_pct = (ws as f64 / total_samples as f64) * 100.0;
+            let span_pct = (win_len / total_samples as f64) * 100.0;
+
+            // Skip genuinely silent windows so the bilingual prompt never hallucinates on silence
+            if slice.len() < 1_600 || compute_rms(slice) < 0.005 {
+                if let Some(ref cb_arc) = shared_cb {
+                    if let Ok(mut guard) = cb_arc.lock() {
+                        guard((base_pct + span_pct).round().clamp(0.0, 100.0) as i32);
+                    }
+                }
+                continue;
+            }
+
+            let win_cb = shared_cb.as_ref().map(|cb_arc| {
+                let cb_clone = std::sync::Arc::clone(cb_arc);
+                move |pct: i32| {
+                    let mapped = base_pct + (pct.clamp(0, 100) as f64 / 100.0) * span_pct;
+                    if let Ok(mut guard) = cb_clone.lock() {
+                        guard(mapped.round().clamp(0.0, 100.0) as i32);
+                    }
+                }
+            });
+
+            let win_segments = run_whisper_pass(ctx, slice, win_offset_sec, language, false, win_cb)?;
+            for seg in win_segments {
+                if !seg.text.trim().is_empty() {
+                    combined.push(seg);
+                }
+            }
+        }
+
+        combined.sort_by(|a, b| {
+            a.start_sec
+                .partial_cmp(&b.start_sec)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        for (idx, seg) in combined.iter_mut().enumerate() {
+            seg.id = format!("seg_{}", idx + 1);
+        }
+        combined
+    } else {
+        run_whisper_pass(ctx, samples, 0.0, language, false, on_progress)?
+    };
 
     // Detect & recover skipped spoken passages (gaps >= 3.5s where real voice energy exists)
     if total_sec >= 4.0 && !segments.is_empty() {
@@ -460,7 +576,7 @@ pub fn transcribe_pcm_segments<F>(
     on_progress: Option<F>,
 ) -> Result<Vec<LiveSegment>, String>
 where
-    F: FnMut(i32) + 'static,
+    F: FnMut(i32) + Send + 'static,
 {
     let ctx = load_whisper_context(model_path, backend)?;
     transcribe_pcm_with_context(&ctx, samples, language, on_progress)

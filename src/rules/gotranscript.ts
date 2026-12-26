@@ -11,6 +11,11 @@ import {
   splitSegmentAtSentenceBoundaries,
 } from './persianLexicon';
 import {
+  applyPersianTanween,
+  findMissingTanweenWords,
+  normalizeBilingualEnglishTerms,
+} from './persianTanween';
+import {
   findActiveWordIndex,
   findWordTimingAtCharOffset,
   resolveSegmentWordTimings,
@@ -18,9 +23,12 @@ import {
 } from './wordTiming';
 
 export {
+  applyPersianTanween,
   coalesceWhisperSegmentsIntoParagraphs,
   findActiveWordIndex,
+  findMissingTanweenWords,
   findWordTimingAtCharOffset,
+  normalizeBilingualEnglishTerms,
   resolveSegmentWordTimings,
   tokenizeDisplayText,
 };
@@ -311,7 +319,7 @@ export function applyGoTranscriptOrthography(text: string): string {
     .replace(/[\u064a\u0649]/g, 'ی')
     .replace(/ۀ/g, 'ه‌ی')
     .replace(/ه[\u200c\s]*ٔ/g, 'ه‌ی')
-    .replace(/[\u064b-\u0653\u0655-\u065f\u0670]/g, '');
+    .replace(/[\u064c-\u0653\u0655-\u065f\u0670]/g, '');
 
   out = out.replace(/[!！]+/g, (match, offset: number, full: string) => {
     const prev = offset > 0 ? full[offset - 1] : '';
@@ -887,6 +895,7 @@ export function applyTransformToTextSelection(
 export function applyRulesToSegments(
   segments: TranscriptSegment[],
   options: TranscriptionOptions,
+  context?: { bilingualEnglish?: boolean },
 ): TranscriptSegment[] {
   const result: TranscriptSegment[] = [];
   let lastSpeaker: string | null = null;
@@ -898,6 +907,12 @@ export function applyRulesToSegments(
 
     if (options.applyPersianOrthography) {
       text = applyGoTranscriptOrthography(text);
+    }
+    if (options.applyPersianTanween ?? true) {
+      text = applyPersianTanween(text);
+    }
+    if (context?.bilingualEnglish) {
+      text = normalizeBilingualEnglishTerms(text);
     }
     if (options.applyPersianNumbers) {
       text = applyPersianNumbersAndUnits(text, options.thousandsSeparator);
@@ -1000,6 +1015,16 @@ export function validateDocumentCompliance(segments: TranscriptSegment[]): Compl
         severity: 'warning',
         ruleCode: 'ORTHOGRAPHY_EZAFE_HE',
         message: 'به جای «هٔ» باید از املای «هی» (مثل خانه‌ی من) استفاده شود.',
+      });
+    }
+
+    const missingTanween = findMissingTanweenWords(seg.text);
+    if (missingTanween.length > 0) {
+      issues.push({
+        segmentId: seg.id,
+        severity: 'warning',
+        ruleCode: 'ORTHOGRAPHY_TANWEEN',
+        message: `کلمات نیازمند تنوین نصب (ـً): ${missingTanween.slice(0, 5).join('، ')}${missingTanween.length > 5 ? ' و…' : ''}`,
       });
     }
 

@@ -341,7 +341,19 @@ export const SettingsModal: React.FC<Props> = ({
                     <span>تشخیص خودکار مکث بالای ۱۰ ثانیه (Bold)</span>
                   </label>
 
-                  <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer sm:col-span-2">
+                  <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={options.applyPersianTanween}
+                      onChange={(e) =>
+                        setOptions((o) => ({ ...o, applyPersianTanween: e.target.checked }))
+                      }
+                      className="rounded border-slate-300 text-sky-600"
+                    />
+                    <span>درج تنوین نصب (ـً) مثل مثلاً، حتماً، دقیقاً</span>
+                  </label>
+
+                  <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={options.autoSplitLongParagraphs}
@@ -350,7 +362,7 @@ export const SettingsModal: React.FC<Props> = ({
                       }
                       className="rounded border-slate-300 text-sky-600"
                     />
-                    <span>تقسیم هوشمند پاراگراف بالای ۵۰۰ نویسه در پایان جمله (محدوده ۴۰۰–۵۰۰)</span>
+                    <span>تقسیم هوشمند پاراگراف بالای ۵۰۰ نویسه در پایان جمله</span>
                   </label>
                 </div>
 
@@ -405,8 +417,11 @@ export const SettingsModal: React.FC<Props> = ({
                       className="w-full rounded-xl border border-slate-300/80 dark:border-white/15 bg-white/80 dark:bg-zinc-900/80 px-3 py-2 text-xs text-slate-900 dark:text-zinc-100"
                     >
                       <option value="fa">فارسی (دقت حداکثری)</option>
-                      <option value="auto">تشخیص خودکار (دوزبانه فارسی و انگلیسی)</option>
+                      <option value="auto">تشخیص خودکار دوزبانه (فارسی و انگلیسی)</option>
                     </select>
+                    <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-1">
+                      همین گزینه با کلید دوزبانه FA/EN در صفحه اصلی هم قابل خاموش و روشن کردن است.
+                    </p>
                   </div>
 
                   <div className="space-y-1.5">

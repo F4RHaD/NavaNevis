@@ -276,7 +276,7 @@ export default function App() {
       <AppContextMenu />
 
       {/* Clean Minimal Single-Row Top Header */}
-      <header className="sticky top-0 z-30 border-b border-white/60 dark:border-white/10 bg-white/60 dark:bg-zinc-950/60 backdrop-blur-2xl">
+      <header className="sticky top-0 z-40 border-b border-white/60 dark:border-white/10 bg-white/60 dark:bg-zinc-950/60 backdrop-blur-2xl">
         <div className="max-w-7xl mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-4">
           <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <h1 className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white truncate" dir="ltr">
@@ -342,6 +342,9 @@ export default function App() {
           onOpenStyleSettings={() => openModalAt('general')}
           backend={backend}
           transcriptionLanguage={transcriptionLanguage}
+          onToggleTranscriptionLanguage={() =>
+            setTranscriptionLanguage((prev) => (prev === 'auto' ? 'fa' : 'auto'))
+          }
           autoApplyRulesAfterTranscribe={autoApplyRulesAfterTranscribe}
           seekStepSeconds={seekStepSeconds}
         />

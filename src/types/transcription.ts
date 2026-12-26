@@ -33,6 +33,7 @@ export interface TranscriptionOptions {
   applyPersianNumbers: boolean;
   thousandsSeparator: string;
   applyPersianOrthography: boolean;
+  applyPersianTanween: boolean;
   removeExclamationMarks: boolean;
   insertSilenceMarkers: boolean;
   autoSplitLongParagraphs: boolean;
