@@ -4,6 +4,7 @@ import {
   Check,
   CheckCircle2,
   ChevronLeft,
+  Copy,
   Download,
   FileAudio,
   FilePlus2,
@@ -47,6 +48,7 @@ import {
 } from '../rules/gotranscript';
 import { exportTranscriptToDocxBlob } from '../services/docxExport';
 import {
+  extractBridgeErrorMessage,
   isTauriDesktop,
   listenTauriFileDrop,
   listenTranscriptionProgress,
@@ -398,6 +400,13 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
   const [renameFrom, setRenameFrom] = useState('');
   const [renameTo, setRenameTo] = useState('');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [errorBanner, setErrorBanner] = useState<{
+    title: string;
+    detail: string;
+    context: string;
+    hint?: string;
+    copied?: boolean;
+  } | null>(null);
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [progressInfo, setProgressInfo] = useState<{ percent: number; message: string } | null>(
     null,
@@ -744,7 +753,7 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
       if (!picked) return;
       loadDesktopMedia(picked.path, picked.name);
     } catch (err) {
-      setStatusMessage(err instanceof Error ? err.message : 'خطا در انتخاب فایل');
+      setStatusMessage(extractBridgeErrorMessage(err, 'خطا در انتخاب فایل'));
     }
   };
 
@@ -853,6 +862,7 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
       setIsTranscribing(true);
       setProgressInfo({ percent: 5, message: 'در حال آماده‌سازی فایل صوتی...' });
       setStatusMessage(null);
+      setErrorBanner(null);
 
       const rawSegments = await transcribeMediaFile({
         filePath: mediaPath,
@@ -880,7 +890,29 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
         `تبدیل گفتار با مدل ${selectedModel.name} تکمیل شد (${formatted.length} بند).`,
       );
     } catch (err) {
-      setStatusMessage(err instanceof Error ? err.message : 'خطا در تبدیل گفتار به متن');
+      const detail = extractBridgeErrorMessage(
+        err,
+        'خطای نامشخص در موتور تبدیل گفتار به متن رخ داد.',
+      );
+      const isGpuRelated = /vulkan|cuda|gpu|memory|vram|whisperstate/i.test(detail);
+      const isBilingualPersianModel =
+        transcriptionLanguage === 'auto' && selectedModel.repoId !== 'ggerganov/whisper.cpp';
+      const hint = isGpuRelated
+        ? 'پیشنهاد: از تنظیمات ← شتاب‌دهنده پردازش را روی CPU بگذارید یا برنامه را ببندید و دوباره باز کنید.'
+        : isBilingualPersianModel
+          ? 'پیشنهاد: مدل انتخاب‌شده اختصاصی فارسی است. برای حالت دوزبانه (FA/EN)، استفاده از مدل رسمی OpenAI (Large-v3-Turbo یا Large-v3) پایدارتر و دقیق‌تر است.'
+          : undefined;
+      const context = `مدل: ${selectedModel.name} | موتور: ${backend} | حالت: ${
+        transcriptionLanguage === 'auto' ? 'دوزبانه FA/EN' : 'فارسی'
+      }${mediaName ? ` | فایل: ${mediaName}` : ''}`;
+
+      setErrorBanner({
+        title: 'تبدیل گفتار به متن ناموفق بود',
+        detail,
+        context,
+        hint,
+      });
+      setStatusMessage(null);
     } finally {
       setIsTranscribing(false);
       setProgressInfo(null);
@@ -1040,6 +1072,7 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
     setHasTranscribedCurrentFile(false);
     setHasAppliedRules(false);
     setHasExportedCurrentFile(false);
+    setErrorBanner(null);
     setStatusMessage('متن‌ها و فایل فعلی پاک شد؛ محیط برای فایل بعدی آماده است (برای بازیابی متن قبلی از Undo استفاده کنید).');
   };
 
@@ -1570,6 +1603,77 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
                 className="h-full bg-sky-600 transition-all duration-200"
                 style={{ width: `${progressInfo.percent}%` }}
               />
+            </div>
+          </div>
+        )}
+
+        {errorBanner && (
+          <div
+            role="alert"
+            className="rounded-xl border border-rose-300/85 dark:border-rose-800/75 bg-rose-50/90 dark:bg-rose-950/45 p-3.5 space-y-2.5 text-xs text-rose-950 dark:text-rose-100"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="flex items-start gap-2 min-w-0 flex-1">
+                <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+                <div className="min-w-0 space-y-1">
+                  <div className="font-bold">{errorBanner.title}</div>
+                  <p
+                    className="text-rose-900/95 dark:text-rose-100/90 leading-5 break-words select-text"
+                    dir="auto"
+                  >
+                    {errorBanner.detail}
+                  </p>
+                  <p className="text-[11px] text-rose-800/80 dark:text-rose-200/75 break-words select-text">
+                    {errorBanner.context}
+                  </p>
+                  {errorBanner.hint && (
+                    <p className="text-[11px] font-medium text-amber-800 dark:text-amber-300 leading-5">
+                      {errorBanner.hint}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const report = [
+                      errorBanner.title,
+                      `علت: ${errorBanner.detail}`,
+                      errorBanner.context,
+                    ].join('\n');
+                    void navigator.clipboard?.writeText(report).then(() => {
+                      setErrorBanner((prev) => (prev ? { ...prev, copied: true } : null));
+                      window.setTimeout(() => {
+                        setErrorBanner((prev) => (prev ? { ...prev, copied: false } : null));
+                      }, 2000);
+                    });
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-300/80 dark:border-rose-700/70 bg-white/80 dark:bg-white/10 hover:bg-white text-[11px] font-medium text-rose-800 dark:text-rose-100 cursor-pointer"
+                >
+                  {errorBanner.copied ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-600" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  <span>{errorBanner.copied ? 'کپی شد' : 'کپی خطا'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleStartTranscription()}
+                  className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-medium cursor-pointer"
+                >
+                  تلاش مجدد
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setErrorBanner(null)}
+                  className="px-2 py-1 text-[11px] text-rose-700 dark:text-rose-200 hover:underline cursor-pointer"
+                >
+                  بستن
+                </button>
+              </div>
             </div>
           </div>
         )}

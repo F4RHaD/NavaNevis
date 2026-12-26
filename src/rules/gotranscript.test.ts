@@ -30,6 +30,7 @@ import {
 } from './gotranscript';
 import { PERSIAN_MODEL_CATALOG } from '../data/models';
 import { exportTranscriptToDocxBlob } from '../services/docxExport';
+import { extractBridgeErrorMessage } from '../services/desktopBridge';
 import { sanitizePersistedSettings } from '../services/settingsStorage';
 import type { TranscriptSegment, TranscriptionOptions } from '../types/transcription';
 
@@ -600,4 +601,21 @@ test('normalizeBilingualEnglishTerms converts websites, social media, and spoken
   assert.match(out, /GoTranscript/);
   assert.match(out, /Google\.com/);
   assert.match(out, /زوم کنید/);
+});
+
+test('extractBridgeErrorMessage preserves Tauri plain-string Rust errors and handles fallbacks', () => {
+  assert.equal(
+    extractBridgeErrorMessage('خطا در پنجره 2 از 5: OOM', 'خطای عمومی'),
+    'خطا در پنجره 2 از 5: OOM',
+  );
+  assert.equal(
+    extractBridgeErrorMessage(new Error('network timeout'), 'خطای عمومی'),
+    'network timeout',
+  );
+  assert.equal(
+    extractBridgeErrorMessage({ message: 'bad wav header' }, 'خطای عمومی'),
+    'bad wav header',
+  );
+  assert.equal(extractBridgeErrorMessage('   ', 'خطای عمومی'), 'خطای عمومی');
+  assert.equal(extractBridgeErrorMessage(null, 'خطای عمومی'), 'خطای عمومی');
 });

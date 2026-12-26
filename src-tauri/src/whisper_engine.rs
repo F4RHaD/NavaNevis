@@ -81,7 +81,7 @@ pub fn read_wav_16k_f32(wav_path: &Path) -> Result<Vec<f32>, String> {
 }
 
 #[cfg(any(feature = "whisper-cpu", feature = "whisper-vulkan", feature = "whisper-cuda"))]
-pub use whisper_rs::WhisperContext;
+pub use whisper_rs::{WhisperContext, WhisperState};
 
 #[cfg(any(feature = "whisper-cpu", feature = "whisper-vulkan", feature = "whisper-cuda"))]
 pub fn load_whisper_context(
@@ -273,11 +273,21 @@ fn plan_bilingual_windows(samples: &[f32]) -> Vec<(usize, usize)> {
 }
 
 #[cfg(any(feature = "whisper-cpu", feature = "whisper-vulkan", feature = "whisper-cuda"))]
+fn format_hhmmss(sec: f64) -> String {
+    let total = sec.max(0.0).floor() as u64;
+    let h = total / 3600;
+    let m = (total % 3600) / 60;
+    let s = total % 60;
+    format!("{h:02}:{m:02}:{s:02}")
+}
+
+#[cfg(any(feature = "whisper-cpu", feature = "whisper-vulkan", feature = "whisper-cuda"))]
 fn run_whisper_pass<F>(
-    ctx: &WhisperContext,
+    state: &mut WhisperState,
     samples: &[f32],
     offset_sec: f64,
     language: &str,
+    use_bilingual_prompt: bool,
     relax_thresholds: bool,
     on_progress: Option<F>,
 ) -> Result<Vec<LiveSegment>, String>
@@ -285,10 +295,6 @@ where
     F: FnMut(i32) + 'static,
 {
     use whisper_rs::{FullParams, SamplingStrategy};
-
-    let mut state = ctx
-        .create_state()
-        .map_err(|e| format!("خطا در ساخت WhisperState: {e}"))?;
 
     let bilingual_auto = is_auto_language(language);
 
@@ -299,7 +305,9 @@ where
     });
     if bilingual_auto {
         params.set_language(None);
-        params.set_initial_prompt(BILINGUAL_INITIAL_PROMPT);
+        if use_bilingual_prompt {
+            params.set_initial_prompt(BILINGUAL_INITIAL_PROMPT);
+        }
     } else {
         params.set_language(Some(language));
     }
@@ -336,9 +344,17 @@ where
     padded_samples.extend_from_slice(samples);
     padded_samples.resize(samples.len() + 9_600, 0.0f32);
 
+    let win_end_sec = offset_sec + samples.len() as f64 / 16_000.0;
     state
         .full(params, &padded_samples)
-        .map_err(|e| format!("خطا در پردازش گفتار توسط مدل: {e}"))?;
+        .map_err(|e| {
+            format!(
+                "خطا در پردازش گفتار توسط مدل (بازه {} تا {}، زبان: {}): {e}",
+                format_hhmmss(offset_sec),
+                format_hhmmss(win_end_sec),
+                if bilingual_auto { "auto" } else { language }
+            )
+        })?;
 
     let max_audio_sec = samples.len() as f64 / 16_000.0;
     let n = state
@@ -347,15 +363,17 @@ where
 
     let mut out = Vec::with_capacity(n as usize);
     for i in 0..n {
-        let text = state
-            .full_get_segment_text(i)
-            .map_err(|e| format!("خطا در خواندن متن سگمنت {i}: {e}"))?;
+        // Use lossy UTF-8 extraction so mixed Persian/English byte boundaries never abort transcription
+        let raw_text = state
+            .full_get_segment_text_lossy(i)
+            .unwrap_or_default()
+            .replace('\u{FFFD}', "");
         let rel_t0 = ((state.full_get_segment_t0(i).unwrap_or(0).max(0) as f64) / 100.0)
             .min(max_audio_sec);
         let rel_t1 = ((state.full_get_segment_t1(i).unwrap_or(0).max(0) as f64) / 100.0)
             .min(max_audio_sec)
             .max(rel_t0 + 0.2);
-        let trimmed = text.trim();
+        let trimmed = raw_text.trim();
         if trimmed.is_empty() {
             continue;
         }
@@ -451,14 +469,20 @@ where
     let total_sec = samples.len() as f64 / 16_000.0;
     let bilingual_auto = is_auto_language(language);
 
+    // Allocate WhisperState ONCE and reuse across all windows to prevent GPU/VRAM exhaustion mid-file
+    let mut state = ctx
+        .create_state()
+        .map_err(|e| format!("خطا در ساخت حافظه پردازش Whisper (WhisperState): {e}"))?;
+
     let mut segments: Vec<LiveSegment> = if bilingual_auto && total_sec > 28.0 {
         let windows = plan_bilingual_windows(samples);
         let shared_cb = on_progress.map(|cb| std::sync::Arc::new(std::sync::Mutex::new(cb)));
         let mut combined: Vec<LiveSegment> = Vec::new();
 
-        for (ws, we) in windows {
+        for (win_idx, (ws, we)) in windows.iter().copied().enumerate() {
             let slice = &samples[ws..we];
             let win_offset_sec = ws as f64 / 16_000.0;
+            let win_end_sec = we as f64 / 16_000.0;
             let win_len = (we - ws) as f64;
             let base_pct = (ws as f64 / total_samples as f64) * 100.0;
             let span_pct = (win_len / total_samples as f64) * 100.0;
@@ -483,7 +507,42 @@ where
                 }
             });
 
-            let win_segments = run_whisper_pass(ctx, slice, win_offset_sec, language, false, win_cb)?;
+            let win_segments = match run_whisper_pass(
+                &mut state,
+                slice,
+                win_offset_sec,
+                language,
+                true,
+                false,
+                win_cb,
+            ) {
+                Ok(s) => s,
+                Err(first_err) => {
+                    // Retry this single window cleanly in Persian without the bilingual prompt
+                    match run_whisper_pass::<fn(i32)>(
+                        &mut state,
+                        slice,
+                        win_offset_sec,
+                        "fa",
+                        false,
+                        false,
+                        None,
+                    ) {
+                        Ok(fallback_s) => fallback_s,
+                        Err(second_err) => {
+                            return Err(format!(
+                                "خطا در پنجره {} از {} (زمان {} تا {}): {} | تلاش مجدد فارسی: {}",
+                                win_idx + 1,
+                                windows.len(),
+                                format_hhmmss(win_offset_sec),
+                                format_hhmmss(win_end_sec),
+                                first_err,
+                                second_err
+                            ));
+                        }
+                    }
+                }
+            };
             for seg in win_segments {
                 if !seg.text.trim().is_empty() {
                     combined.push(seg);
@@ -501,7 +560,15 @@ where
         }
         combined
     } else {
-        run_whisper_pass(ctx, samples, 0.0, language, false, on_progress)?
+        run_whisper_pass(
+            &mut state,
+            samples,
+            0.0,
+            language,
+            bilingual_auto,
+            false,
+            on_progress,
+        )?
     };
 
     // Detect & recover skipped spoken passages (gaps >= 3.5s where real voice energy exists)
@@ -540,10 +607,11 @@ where
                 continue;
             }
             if let Ok(extra) = run_whisper_pass::<fn(i32)>(
-                ctx,
+                &mut state,
                 &samples[ps..pe],
                 pad_s,
                 language,
+                false,
                 true,
                 None,
             ) {

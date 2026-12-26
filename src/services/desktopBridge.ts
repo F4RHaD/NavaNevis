@@ -12,6 +12,29 @@ export function isTauriDesktop(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
+/**
+ * Extracts real error text from Tauri v2 invoke rejections (which reject with plain strings,
+ * not Error objects), falling back cleanly if empty.
+ */
+export function extractBridgeErrorMessage(err: unknown, fallback: string): string {
+  if (typeof err === 'string' && err.trim()) {
+    return err.trim();
+  }
+  if (err instanceof Error && err.message.trim()) {
+    return err.message.trim();
+  }
+  if (
+    err &&
+    typeof err === 'object' &&
+    'message' in err &&
+    typeof (err as { message?: unknown }).message === 'string' &&
+    (err as { message: string }).message.trim()
+  ) {
+    return (err as { message: string }).message.trim();
+  }
+  return fallback;
+}
+
 export async function loadAppSettingsFromDisk(): Promise<string | null> {
   if (!isTauriDesktop()) return null;
   try {

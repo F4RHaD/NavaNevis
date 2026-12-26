@@ -16,6 +16,7 @@ import {
 import {
   computeBrowserFileSha256,
   deleteInstalledModel,
+  extractBridgeErrorMessage,
   importLocalModelFile,
   isTauriDesktop,
   listenTauriFileDrop,
@@ -186,7 +187,7 @@ export const ModelManagerView: React.FC<Props> = ({
     } catch (err) {
       setFeedback({
         kind: 'error',
-        text: err instanceof Error ? err.message : 'افزودن فایل مدل با خطا مواجه شد.',
+        text: extractBridgeErrorMessage(err, 'افزودن فایل مدل با خطا مواجه شد.'),
       });
     } finally {
       setIsVerifyingFile(false);
@@ -220,7 +221,7 @@ export const ModelManagerView: React.FC<Props> = ({
       } catch (err) {
         setFeedback({
           kind: 'error',
-          text: err instanceof Error ? err.message : 'افزودن فایل مدل با خطا مواجه شد.',
+          text: extractBridgeErrorMessage(err, 'افزودن فایل مدل با خطا مواجه شد.'),
         });
       } finally {
         setIsVerifyingFile(false);
@@ -356,7 +357,7 @@ export const ModelManagerView: React.FC<Props> = ({
     } catch (err) {
       setFeedback({
         kind: 'error',
-        text: err instanceof Error ? err.message : 'حذف فایل مدل ناموفق بود.',
+        text: extractBridgeErrorMessage(err, 'حذف فایل مدل ناموفق بود.'),
       });
     }
   };
