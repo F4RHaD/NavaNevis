@@ -5,6 +5,10 @@ import type {
   TranscriptSegment,
   TranscriptionOptions,
 } from '../types/transcription';
+import {
+  normalizeAttachedMiAndHa,
+  splitSegmentAtSentenceBoundaries,
+} from './persianLexicon';
 
 const PERSIAN_DIGITS = ['۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹'];
 
@@ -169,12 +173,12 @@ export function toPersianDigits(input: string): string {
   return input.replace(/[0-9]/g, (d) => PERSIAN_DIGITS[Number(d)]);
 }
 
-function formatPersianThousands(asciiDigits: string): string {
+function formatPersianThousands(asciiDigits: string, separator = '،'): string {
   const num = Number(asciiDigits);
-  if (!Number.isFinite(num) || asciiDigits.length < 4) {
+  if (!Number.isFinite(num) || asciiDigits.length < 4 || !separator) {
     return toPersianDigits(asciiDigits);
   }
-  const withCommas = asciiDigits.replace(/\B(?=(\d{3})+(?!\d))/g, '،');
+  const withCommas = asciiDigits.replace(/\B(?=(\d{3})+(?!\d))/g, separator);
   return toPersianDigits(withCommas);
 }
 
@@ -183,9 +187,12 @@ function formatPersianThousands(asciiDigits: string): string {
  * - Percentages -> digits + " درصد"
  * - Times, dates, addresses, decimals, hyphenated codes -> Persian digits
  * - Standalone numbers < 10 -> Persian words ("یک".."نه")
- * - Numbers >= 10 -> Persian digits with "،" thousands separator when >= 1000
+ * - Numbers >= 10 -> Persian digits with configurable thousands separator when >= 1000
  */
-export function applyPersianNumbersAndUnits(text: string): string {
+export function applyPersianNumbersAndUnits(
+  text: string,
+  thousandsSeparator = '،',
+): string {
   const protectedTokens: string[] = [];
   const stash = (value: string): string => {
     const idx = protectedTokens.length;
@@ -233,14 +240,18 @@ export function applyPersianNumbersAndUnits(text: string): string {
     (_m, label: string, num: string) => `${label}${stash(toPersianDigits(toAsciiDigits(num)))}`,
   );
 
+  // Explicit thousands-grouped numbers (e.g. 25,000 / ۲۵،۰۰۰ / ۲۵٬۰۰۰ / 1,250,000) before decimals
   working = working.replace(
-    /(?<![\p{L}\p{N}])([0-9۰-۹٠-٩]+(?:[.,٫][0-9۰-۹٠-٩]+)+|[0-9۰-۹٠-٩]+(?:-[0-9۰-۹٠-٩]+)+)(?![\p{L}\p{N}])/gu,
-    (match) => stash(toPersianDigits(toAsciiDigits(match).replace(/\./g, '٫'))),
+    /(?<![\p{L}\p{N}])([0-9۰-۹٠-٩]{1,3}(?:[،,٬][0-9۰-۹٠-٩]{3})+|[0-9۰-۹٠-٩]{2,3}(?:٫000|٫۰۰۰)+)(?![\p{L}\p{N}])/gu,
+    (match) => {
+      const asciiDigits = toAsciiDigits(match).replace(/[،,٬٫]/g, '');
+      return stash(formatPersianThousands(asciiDigits, thousandsSeparator));
+    },
   );
 
   working = working.replace(
-    /(?<![\p{L}\p{N}])([0-9۰-۹٠-٩]{1,3}(?:،[0-9۰-۹٠-٩]{3})+)(?![\p{L}\p{N}])/gu,
-    (match) => stash(toPersianDigits(toAsciiDigits(match))),
+    /(?<![\p{L}\p{N}])([0-9۰-۹٠-٩]+(?:[.٫][0-9۰-۹٠-٩]+)+|[0-9۰-۹٠-٩]+(?:-[0-9۰-۹٠-٩]+)+)(?![\p{L}\p{N}])/gu,
+    (match) => stash(toPersianDigits(toAsciiDigits(match).replace(/\./g, '٫'))),
   );
 
   working = working.replace(/(^|[^\p{L}\p{N}_])([0-9۰-۹٠-٩]+)(?=[^\p{L}\p{N}_]|$)/gu, (match, prefix: string, numStr: string) => {
@@ -253,7 +264,7 @@ export function applyPersianNumbersAndUnits(text: string): string {
     if (n >= 0 && n < 10) {
       return `${prefix}${UNDER_TEN_WORDS[n]}`;
     }
-    return `${prefix}${formatPersianThousands(ascii)}`;
+    return `${prefix}${formatPersianThousands(ascii, thousandsSeparator)}`;
   });
 
   return working.replace(/\uE000TOK(\d+)\uE001/g, (_m, idxStr: string) => {
@@ -312,6 +323,9 @@ export function applyGoTranscriptOrthography(text: string): string {
     }
     return `${stem}\u200c${suffix}`;
   });
+
+  // Apply Option-1 lightweight morphological ZWNJ lexicon for attached می‌/نمی‌ & ...ها
+  out = normalizeAttachedMiAndHa(out);
 
   out = out.replace(/"([^"\n]+)"/g, '«$1»');
   out = out.replace(/[^\S\n]{2,}/g, ' ').trim();
@@ -802,7 +816,7 @@ export function applyRulesToSegments(
       text = applyGoTranscriptOrthography(text);
     }
     if (options.applyPersianNumbers) {
-      text = applyPersianNumbersAndUnits(text);
+      text = applyPersianNumbersAndUnits(text, options.thousandsSeparator);
     }
     if (options.removeExclamationMarks) {
       text = text.replace(/[!！]+/g, '.');
@@ -831,12 +845,41 @@ export function applyRulesToSegments(
       }
     }
 
-    result.push({
+    const updatedSeg: TranscriptSegment = {
       ...seg,
       text,
       hasTimestamp: insertTs,
       pauseAfterSec,
-    });
+    };
+
+    if (options.autoSplitLongParagraphs) {
+      const splitParts = splitSegmentAtSentenceBoundaries(updatedSeg, 380, 500);
+      for (let p = 0; p < splitParts.length; p++) {
+        const part = splitParts[p];
+        const partTs =
+          options.timestampPlacement === 'start_and_end'
+            ? true
+            : p === 0
+              ? insertTs
+              : options.timestampPlacement === 'start_before_speaker' &&
+                shouldInsertTimestamp(
+                  lastTsSec,
+                  part.startSec,
+                  false,
+                  options.timestampCadence,
+                  options.timestampPlacement,
+                );
+        if (partTs) {
+          lastTsSec = part.startSec;
+        }
+        result.push({
+          ...part,
+          hasTimestamp: partTs,
+        });
+      }
+    } else {
+      result.push(updatedSeg);
+    }
   }
 
   return result;

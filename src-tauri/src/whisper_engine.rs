@@ -169,7 +169,7 @@ where
                 id: format!("seg_{}", i + 1),
                 start_sec: t0,
                 end_sec: t1.max(t0 + 0.2),
-                speaker: "گوینده‌ی ۱".into(),
+                speaker: "گوینده".into(),
                 text: trimmed.to_string(),
             });
         }

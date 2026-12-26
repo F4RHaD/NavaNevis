@@ -76,6 +76,35 @@ const QUICK_TAGS = [
   { label: 'قطع صدا', build: () => '[قطع صدا]' },
 ];
 
+const INLINE_BOLD_TIME_TAG_RE =
+  /(\[(?:(?:inaudible|unintelligible|pause|مکث|ناگویا|نامفهوم)\s+)?[0-9۰-۹]{1,2}:[0-9۰-۹]{2}(?::[0-9۰-۹]{2})?\]|\[pause\])/gi;
+
+function extractInlineBoldTags(text: string): string[] {
+  const matches = text.match(INLINE_BOLD_TIME_TAG_RE);
+  return matches ? Array.from(new Set(matches)) : [];
+}
+
+function renderInlineBoldText(text: string): React.ReactNode {
+  const parts = text.split(INLINE_BOLD_TIME_TAG_RE);
+  return parts.map((part, idx) => {
+    if (!part) return null;
+    const isBoldTag = INLINE_BOLD_TIME_TAG_RE.test(part);
+    INLINE_BOLD_TIME_TAG_RE.lastIndex = 0;
+    if (isBoldTag) {
+      return (
+        <strong
+          key={idx}
+          dir="ltr"
+          className="font-mono text-[13px] font-bold text-slate-950 dark:text-white inline-block mx-0.5"
+        >
+          {part}
+        </strong>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
 interface CaretSelectionSnapshot {
   segId: string;
   start: number;
@@ -86,9 +115,12 @@ interface DocumentLineProps {
   seg: TranscriptSegment;
   timestampPlacement: TimestampPlacement;
   isActive: boolean;
+  isEditing: boolean;
   isSynced: boolean;
   isScrubbing: boolean;
   onSelectAndSyncLine: (seg: TranscriptSegment) => void;
+  onStartEdit: (segId: string) => void;
+  onEndEdit: (segId: string) => void;
   onTextChange: (segId: string, nextText: string) => void;
   onCaretSync: (segId: string, el: HTMLTextAreaElement) => void;
   onTimestampPointerDown: (e: React.PointerEvent<HTMLButtonElement>, seg: TranscriptSegment) => void;
@@ -103,9 +135,12 @@ const DocumentLineRow = React.memo<DocumentLineProps>(
     seg,
     timestampPlacement,
     isActive,
+    isEditing,
     isSynced,
     isScrubbing,
     onSelectAndSyncLine,
+    onStartEdit,
+    onEndEdit,
     onTextChange,
     onCaretSync,
     onTimestampPointerDown,
@@ -118,15 +153,16 @@ const DocumentLineRow = React.memo<DocumentLineProps>(
 
     useEffect(() => {
       const el = localTaRef.current;
-      if (!el) return;
+      if (!el || !isEditing) return;
       el.style.height = 'auto';
       el.style.height = `${Math.max(28, el.scrollHeight)}px`;
-    }, [seg.text]);
+    }, [seg.text, isEditing]);
 
     const isOver500 = !seg.isLyrics && seg.text.length > 500;
     const isStartBoldExport =
       timestampPlacement === 'start_and_end' ||
       (timestampPlacement === 'start_before_speaker' && Boolean(seg.hasTimestamp));
+    const inlineTags = useMemo(() => extractInlineBoldTags(seg.text), [seg.text]);
 
     return (
       <div
@@ -146,7 +182,7 @@ const DocumentLineRow = React.memo<DocumentLineProps>(
         }`}
       >
         <div className="flex items-start gap-2.5">
-          {/* Timecode + Speaker Lead */}
+          {/* Timecode + Bold Speaker Lead */}
           <div className="flex items-center gap-2 shrink-0 pt-1 select-none">
             <button
               type="button"
@@ -156,15 +192,15 @@ const DocumentLineRow = React.memo<DocumentLineProps>(
               title={
                 isStartBoldExport
                   ? 'زمان‌نمای شروع (در DOCX با قالب Bold درج می‌شود) — کلیک: پخش | درگ: تنظیم زمان'
-                  : 'زمان‌نمای همگام‌سازی صوت (در حالت «فقط متن» داخل DOCX چاپ نمی‌شود)'
+                  : 'زمان‌نمای همگام‌سازی صوت (Bold در محیط کار؛ در حالت «فقط متن» داخل DOCX چاپ نمی‌شود)'
               }
               aria-label={`زمان بند ${seg.speaker}: ${formatTimestamp(seg.startSec)}`}
-              className={`font-mono text-xs tabular-nums cursor-ew-resize select-none transition-colors ${
+              className={`font-mono text-xs font-bold tabular-nums cursor-ew-resize select-none transition-colors ${
                 isScrubbing
-                  ? 'font-bold text-sky-700 dark:text-sky-300 underline'
+                  ? 'text-sky-700 dark:text-sky-300 underline'
                   : isStartBoldExport
-                    ? 'font-bold text-sky-700 dark:text-sky-300 hover:underline'
-                    : 'font-normal text-slate-400 dark:text-zinc-500 hover:text-sky-600 dark:hover:text-sky-400'
+                    ? 'text-sky-700 dark:text-sky-300 hover:underline'
+                    : 'text-slate-600 dark:text-zinc-300 hover:text-sky-600 dark:hover:text-sky-400'
               }`}
               dir="ltr"
             >
@@ -183,30 +219,58 @@ const DocumentLineRow = React.memo<DocumentLineProps>(
             </span>
           </div>
 
-          {/* Continuous Document Textarea */}
+          {/* Continuous Document Editor + Bold Time-Tag View */}
           <div className="flex-1 min-w-0">
             <div className="flex items-end gap-2">
-              <textarea
-                ref={(el) => {
-                  localTaRef.current = el;
-                  registerTextareaRef(seg.id, el);
-                }}
-                rows={1}
-                value={seg.text}
-                onFocus={(e) => {
-                  onSelectAndSyncLine(seg);
-                  onCaretSync(seg.id, e.currentTarget);
-                }}
-                onClick={(e) => onCaretSync(seg.id, e.currentTarget)}
-                onKeyUp={(e) => onCaretSync(seg.id, e.currentTarget)}
-                onSelect={(e) => onCaretSync(seg.id, e.currentTarget)}
-                onChange={(e) => {
-                  onTextChange(seg.id, e.target.value);
-                  onCaretSync(seg.id, e.currentTarget);
-                }}
-                aria-label={`متن ${seg.speaker}`}
-                className="w-full resize-none overflow-hidden bg-transparent border-0 p-0 text-sm leading-7 text-slate-900 dark:text-zinc-100 focus:outline-none"
-              />
+              {isEditing ? (
+                <textarea
+                  ref={(el) => {
+                    localTaRef.current = el;
+                    registerTextareaRef(seg.id, el);
+                  }}
+                  autoFocus
+                  rows={1}
+                  value={seg.text}
+                  onFocus={(e) => {
+                    onSelectAndSyncLine(seg);
+                    onCaretSync(seg.id, e.currentTarget);
+                  }}
+                  onClick={(e) => onCaretSync(seg.id, e.currentTarget)}
+                  onKeyUp={(e) => onCaretSync(seg.id, e.currentTarget)}
+                  onSelect={(e) => onCaretSync(seg.id, e.currentTarget)}
+                  onBlur={() => onEndEdit(seg.id)}
+                  onChange={(e) => {
+                    onTextChange(seg.id, e.target.value);
+                    onCaretSync(seg.id, e.currentTarget);
+                  }}
+                  aria-label={`متن ${seg.speaker}`}
+                  className="w-full resize-none overflow-hidden bg-transparent border-0 p-0 text-sm leading-7 text-slate-900 dark:text-zinc-100 focus:outline-none"
+                />
+              ) : (
+                <div
+                  role="textbox"
+                  aria-label={`متن ${seg.speaker}`}
+                  tabIndex={0}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectAndSyncLine(seg);
+                    onStartEdit(seg.id);
+                  }}
+                  onFocus={() => {
+                    onSelectAndSyncLine(seg);
+                    onStartEdit(seg.id);
+                  }}
+                  className="w-full text-sm leading-7 text-slate-900 dark:text-zinc-100 whitespace-pre-wrap break-words cursor-text min-h-[28px]"
+                >
+                  {seg.text ? (
+                    renderInlineBoldText(seg.text)
+                  ) : (
+                    <span className="text-slate-400 dark:text-zinc-500 text-xs">
+                      برای نوشتن متن این بند کلیک کنید...
+                    </span>
+                  )}
+                </div>
+              )}
 
               {timestampPlacement === 'start_and_end' && (
                 <span
@@ -218,16 +282,28 @@ const DocumentLineRow = React.memo<DocumentLineProps>(
               )}
             </div>
 
-            {(isOver500 || (seg.pauseAfterSec && seg.pauseAfterSec > 10)) && (
+            {(isOver500 ||
+              (seg.pauseAfterSec && seg.pauseAfterSec > 10) ||
+              (isEditing && inlineTags.length > 0)) && (
               <div className="flex flex-wrap items-center gap-3 mt-1.5">
                 {isOver500 && (
                   <span className="font-mono text-[11px] font-semibold text-red-600 dark:text-red-400 tabular-nums">
                     {seg.text.length}/500 نویسه ({countWords(seg.text)} واژه) — طولانی است؛ مکان‌نما را وسط متن بگذارید و «تقسیم بند» را بزنید
                   </span>
                 )}
+                {isEditing &&
+                  inlineTags.map((tag) => (
+                    <span
+                      key={tag}
+                      className="font-mono text-xs font-bold text-slate-900 dark:text-zinc-100"
+                      dir="ltr"
+                    >
+                      {tag}
+                    </span>
+                  ))}
                 {seg.pauseAfterSec && seg.pauseAfterSec > 10 && (
                   <span
-                    className="font-mono text-xs font-bold text-slate-800 dark:text-zinc-200"
+                    className="font-mono text-xs font-bold text-slate-950 dark:text-white"
                     dir="ltr"
                   >
                     [pause {formatTimestamp(seg.endSec)}]
@@ -269,6 +345,7 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
   const [isDraggingOver, setIsDraggingOver] = useState(false);
 
   const [activeSegId, setActiveSegId] = useState<string | null>(segments[0]?.id ?? null);
+  const [editingSegId, setEditingSegId] = useState<string | null>(null);
   const [syncedSegId, setSyncedSegId] = useState<string | null>(segments[0]?.id ?? null);
   const [renameFrom, setRenameFrom] = useState('');
   const [renameTo, setRenameTo] = useState('');
@@ -435,6 +512,14 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
     if (mediaRef.current) {
       mediaRef.current.currentTime = seg.startSec;
     }
+  }, []);
+
+  const handleStartEdit = useCallback((segId: string) => {
+    setEditingSegId(segId);
+  }, []);
+
+  const handleEndEdit = useCallback((segId: string) => {
+    setEditingSegId((prev) => (prev === segId ? null : prev));
   }, []);
 
   const handleTextChange = useCallback(
@@ -794,6 +879,7 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
       return next;
     });
     setActiveSegId(secondSeg.id);
+    setEditingSegId(secondSeg.id);
     setSyncedSegId(secondSeg.id);
     setStatusMessage('بند در محل مکان‌نما به دو پاراگراف مجزا تقسیم شد.');
     window.setTimeout(() => {
@@ -895,7 +981,7 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
       id: `seg-${Date.now()}`,
       startSec: start,
       endSec: start + 5,
-      speaker: refSeg?.speaker || 'گوینده‌ی ۱',
+      speaker: refSeg?.speaker || 'گوینده',
       text: '',
       hasTimestamp: options.timestampPlacement !== 'none',
     };
@@ -908,6 +994,7 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
       return [...prev, newSeg];
     });
     setActiveSegId(newSeg.id);
+    setEditingSegId(newSeg.id);
     setSyncedSegId(newSeg.id);
   };
 
@@ -1337,9 +1424,12 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
                   seg={seg}
                   timestampPlacement={options.timestampPlacement}
                   isActive={activeSegId === seg.id}
+                  isEditing={editingSegId === seg.id}
                   isSynced={syncedSegId === seg.id}
                   isScrubbing={scrubbingSegId === seg.id}
                   onSelectAndSyncLine={handleSelectAndSyncLine}
+                  onStartEdit={handleStartEdit}
+                  onEndEdit={handleEndEdit}
                   onTextChange={handleTextChange}
                   onCaretSync={handleCaretSync}
                   onTimestampPointerDown={handleTimestampPointerDown}
@@ -1425,12 +1515,15 @@ export const TranscriptionWorkbench: React.FC<Props> = ({
                       type="button"
                       onClick={() => {
                         setActiveSegId(issue.segmentId);
+                        setEditingSegId(issue.segmentId);
                         setSyncedSegId(issue.segmentId);
                         rowRefs.current[issue.segmentId]?.scrollIntoView({
                           block: 'center',
                           behavior: 'smooth',
                         });
-                        textareasRef.current[issue.segmentId]?.focus();
+                        window.setTimeout(() => {
+                          textareasRef.current[issue.segmentId]?.focus();
+                        }, 20);
                       }}
                       className={`w-full text-right rounded-xl border px-3 py-2 text-xs transition-colors flex items-start gap-2 ${
                         issue.ruleCode === 'RULE_2_PARAGRAPH_LENGTH'

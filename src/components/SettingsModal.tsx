@@ -209,7 +209,7 @@ export const SettingsModal: React.FC<Props> = ({
                     </select>
                   </div>
 
-                  {options.timestampPlacement === 'start_before_speaker' && (
+                  {options.timestampPlacement === 'start_before_speaker' ? (
                     <div>
                       <label
                         htmlFor="cadence-select"
@@ -234,7 +234,62 @@ export const SettingsModal: React.FC<Props> = ({
                         <option value="every_2m">هر ۲ دقیقه</option>
                       </select>
                     </div>
+                  ) : (
+                    <div />
                   )}
+
+                  {/* Thousands Separator Control */}
+                  <div className="md:col-span-2">
+                    <label
+                      htmlFor="thousands-separator-select"
+                      className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1.5"
+                    >
+                      جداکننده هزارگان برای اعداد ۴ رقم و بیشتر (نمونه: ۲۵{options.thousandsSeparator}۰۰۰)
+                    </label>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        id="thousands-separator-select"
+                        value={
+                          ['،', '٫', ',', ''].includes(options.thousandsSeparator)
+                            ? options.thousandsSeparator
+                            : '__custom__'
+                        }
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          if (v === '__custom__') {
+                            setOptions((o) => ({
+                              ...o,
+                              thousandsSeparator: ['،', '٫', ',', ''].includes(o.thousandsSeparator)
+                                ? '٬'
+                                : o.thousandsSeparator,
+                            }));
+                          } else {
+                            setOptions((o) => ({ ...o, thousandsSeparator: v }));
+                          }
+                        }}
+                        className="flex-1 min-w-[220px] rounded-xl border border-slate-300/80 dark:border-white/15 bg-white/80 dark:bg-zinc-900/80 px-3 py-2 text-xs text-slate-900 dark:text-zinc-100"
+                      >
+                        <option value="،">ویرگول فارسی ( ، ) — ۲۵،۰۰۰</option>
+                        <option value="٫">جداکننده / ممیز فارسی ( ٫ ) — ۲۵٫۰۰۰</option>
+                        <option value=",">کاما انگلیسی ( , ) — ۲۵,۰۰۰</option>
+                        <option value="">بدون علامت جداکننده — ۲۵۰۰۰</option>
+                        <option value="__custom__">کاراکتر دلخواه...</option>
+                      </select>
+
+                      <input
+                        type="text"
+                        maxLength={3}
+                        aria-label="کاراکتر دلخواه جداکننده هزارگان"
+                        value={options.thousandsSeparator}
+                        onChange={(e) =>
+                          setOptions((o) => ({ ...o, thousandsSeparator: e.target.value }))
+                        }
+                        placeholder="دلخواه"
+                        className="w-24 text-center font-mono rounded-xl border border-slate-300/80 dark:border-white/15 bg-white/80 dark:bg-zinc-900/80 px-3 py-2 text-xs text-slate-900 dark:text-zinc-100"
+                        dir="ltr"
+                      />
+                    </div>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
@@ -259,7 +314,7 @@ export const SettingsModal: React.FC<Props> = ({
                       }
                       className="rounded border-slate-300 text-sky-600"
                     />
-                    <span>نیم‌فاصله و املای «هی»</span>
+                    <span>نیم‌فاصله (می‌ / ها) و املای «هی»</span>
                   </label>
 
                   <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
@@ -283,12 +338,24 @@ export const SettingsModal: React.FC<Props> = ({
                       }
                       className="rounded border-slate-300 text-sky-600"
                     />
-                    <span>تشخیص خودکار مکث بالای ۱۰ ثانیه (بصورت Bold)</span>
+                    <span>تشخیص خودکار مکث بالای ۱۰ ثانیه (Bold)</span>
+                  </label>
+
+                  <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer sm:col-span-2">
+                    <input
+                      type="checkbox"
+                      checked={options.autoSplitLongParagraphs}
+                      onChange={(e) =>
+                        setOptions((o) => ({ ...o, autoSplitLongParagraphs: e.target.checked }))
+                      }
+                      className="rounded border-slate-300 text-sky-600"
+                    />
+                    <span>تقسیم هوشمند پاراگراف بالای ۵۰۰ نویسه در پایان جمله (محدوده ۴۰۰–۵۰۰)</span>
                   </label>
                 </div>
 
                 <p className="text-[11px] text-slate-500 dark:text-zinc-400">
-                  یادآوری: تمام زمان‌نماها (شروع، پایان، مکث و ناگویا) در فایل Word به‌صورت Bold خروجی گرفته می‌شوند و پاراگراف‌های بالای ۵۰۰ نویسه برای تقسیم دستی با رنگ قرمز مشخص می‌شوند.
+                  یادآوری: تمام زمان‌نماها (شروع، پایان، [pause HH:MM:SS] و ناگویا) و نام گوینده در محیط ویرایش و فایل Word به‌صورت Bold نمایش داده می‌شوند.
                 </p>
               </section>
 

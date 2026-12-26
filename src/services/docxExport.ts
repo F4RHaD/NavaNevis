@@ -28,6 +28,7 @@ export async function exportTranscriptToDocxBlob(
         new TextRun({
           text: `[${formatTimestamp(seg.startSec)}] `,
           bold: true,
+          boldComplexScript: true,
           font: 'Vazirmatn',
           size: 24,
         }),
@@ -39,14 +40,16 @@ export async function exportTranscriptToDocxBlob(
       new TextRun({
         text: `${seg.uncertainSpeaker ? '؟' : ''}${seg.speaker.trim()}: `,
         bold: true,
+        boldComplexScript: true,
         font: 'Vazirmatn',
         size: 24,
         rightToLeft: true,
       }),
     );
 
-    // Parse inline bold time-tagged tokens like [inaudible 00:00:00], [unintelligible 00:00:00], [pause 00:00:00]
-    const tagRegex = /(\[(?:inaudible|unintelligible|pause)\s+\d{2}:\d{2}:\d{2}\]|\[\d{2}:\d{2}:\d{2}\])/gi;
+    // Parse inline bold time-tagged tokens like [inaudible 00:00:00], [unintelligible 00:00:00], [pause 00:00:00], [00:00:00]
+    const tagRegex =
+      /(\[(?:(?:inaudible|unintelligible|pause|مکث|ناگویا|نامفهوم)\s+)?[0-9۰-۹]{1,2}:[0-9۰-۹]{2}(?::[0-9۰-۹]{2})?\]|\[pause\])/gi;
     const parts = seg.text.split(tagRegex);
 
     for (const part of parts) {
@@ -58,6 +61,7 @@ export async function exportTranscriptToDocxBlob(
         new TextRun({
           text: part,
           bold: isTimeTag,
+          boldComplexScript: isTimeTag,
           font: 'Vazirmatn',
           size: 24,
           rightToLeft: !isTimeTag,
@@ -70,6 +74,7 @@ export async function exportTranscriptToDocxBlob(
         new TextRun({
           text: ` [${formatTimestamp(seg.endSec)}]`,
           bold: true,
+          boldComplexScript: true,
           font: 'Vazirmatn',
           size: 24,
         }),
@@ -93,6 +98,7 @@ export async function exportTranscriptToDocxBlob(
             new TextRun({
               text: `[pause ${formatTimestamp(seg.endSec)}]`,
               bold: true,
+              boldComplexScript: true,
               font: 'Vazirmatn',
               size: 24,
             }),

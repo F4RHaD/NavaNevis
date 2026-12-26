@@ -8,7 +8,7 @@ import type {
   TranscriptionOptions,
 } from '../types/transcription';
 
-export const APP_VERSION = '0.4.0';
+export const APP_VERSION = '0.4.1';
 
 export type TranscriptionLanguage = 'fa' | 'auto';
 
@@ -34,9 +34,11 @@ export const DEFAULT_TRANSCRIPTION_OPTIONS: TranscriptionOptions = {
   timestampPlacement: 'none',
   timestampCadence: 'speaker_change',
   applyPersianNumbers: true,
+  thousandsSeparator: '،',
   applyPersianOrthography: true,
   removeExclamationMarks: true,
   insertSilenceMarkers: true,
+  autoSplitLongParagraphs: true,
 };
 
 export function createDefaultSettings(defaultModelId: string): PersistedAppSettings {
@@ -118,6 +120,11 @@ export function sanitizePersistedSettings(
       ? (rawOpts.timestampCadence as TimestampCadence)
       : fallback.options.timestampCadence;
 
+  const thousandsSeparator =
+    typeof rawOpts.thousandsSeparator === 'string' && rawOpts.thousandsSeparator.length <= 4
+      ? rawOpts.thousandsSeparator
+      : fallback.options.thousandsSeparator;
+
   const options: TranscriptionOptions = {
     timestampPlacement,
     timestampCadence,
@@ -125,6 +132,7 @@ export function sanitizePersistedSettings(
       typeof rawOpts.applyPersianNumbers === 'boolean'
         ? rawOpts.applyPersianNumbers
         : fallback.options.applyPersianNumbers,
+    thousandsSeparator,
     applyPersianOrthography:
       typeof rawOpts.applyPersianOrthography === 'boolean'
         ? rawOpts.applyPersianOrthography
@@ -137,6 +145,10 @@ export function sanitizePersistedSettings(
       typeof rawOpts.insertSilenceMarkers === 'boolean'
         ? rawOpts.insertSilenceMarkers
         : fallback.options.insertSilenceMarkers,
+    autoSplitLongParagraphs:
+      typeof rawOpts.autoSplitLongParagraphs === 'boolean'
+        ? rawOpts.autoSplitLongParagraphs
+        : fallback.options.autoSplitLongParagraphs,
   };
 
   const customModels = Array.isArray(obj.customModels)

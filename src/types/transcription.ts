@@ -24,9 +24,11 @@ export interface TranscriptionOptions {
   timestampPlacement: TimestampPlacement;
   timestampCadence: TimestampCadence;
   applyPersianNumbers: boolean;
+  thousandsSeparator: string;
   applyPersianOrthography: boolean;
   removeExclamationMarks: boolean;
   insertSilenceMarkers: boolean;
+  autoSplitLongParagraphs: boolean;
 }
 
 export interface ComplianceIssue {
