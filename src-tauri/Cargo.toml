@@ -1,6 +1,6 @@
 [package]
 name = "transync"
-version = "0.4.9"
+version = "0.4.10"
 description = "Transync — Offline Persian Speech-to-Text Desktop Workbench"
 authors = ["Transync"]
 edition = "2021"

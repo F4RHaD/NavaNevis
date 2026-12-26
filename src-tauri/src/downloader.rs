@@ -175,7 +175,7 @@ pub async fn start_or_resume_download(
     let meta_path = dir.join(format!("{filename}.part.meta.json"));
 
     let client = reqwest::Client::builder()
-        .user_agent("Transync/0.4.9")
+        .user_agent("Transync/0.4.10")
         .connect_timeout(Duration::from_secs(20))
         .read_timeout(Duration::from_secs(45))
         .build()

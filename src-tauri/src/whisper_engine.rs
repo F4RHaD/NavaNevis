@@ -156,6 +156,14 @@ fn build_proportional_words(text: &str, t0: f64, t1: f64) -> Vec<WordTiming> {
 }
 
 #[cfg(any(feature = "whisper-cpu", feature = "whisper-vulkan", feature = "whisper-cuda"))]
+fn safe_clamp(val: f64, lo: f64, hi: f64) -> f64 {
+    let min_v = if lo.is_finite() { lo } else { 0.0 };
+    let max_v = if hi.is_finite() { hi.max(min_v) } else { min_v };
+    let v = if val.is_finite() { val } else { min_v };
+    v.max(min_v).min(max_v)
+}
+
+#[cfg(any(feature = "whisper-cpu", feature = "whisper-vulkan", feature = "whisper-cuda"))]
 fn repair_segment_words(
     trimmed_text: &str,
     t0: f64,
@@ -166,32 +174,38 @@ fn repair_segment_words(
     if expected_count == 0 {
         return Vec::new();
     }
-    let seg_span = (t1 - t0).max(0.2);
+    let safe_t0 = if t0.is_finite() { t0.max(0.0) } else { 0.0 };
+    let safe_t1 = if t1.is_finite() {
+        t1.max(safe_t0 + 0.05)
+    } else {
+        safe_t0 + 0.2
+    };
+    let seg_span = (safe_t1 - safe_t0).max(0.2);
 
     let usable = !raw_words.is_empty()
         && raw_words.len() == expected_count
         && raw_words.iter().all(|w| w.start_sec.is_finite() && w.end_sec.is_finite());
 
     if usable {
-        let first_s = raw_words[0].start_sec.clamp(t0, t1);
-        let last_e = raw_words[raw_words.len() - 1].end_sec.clamp(t0, t1);
+        let first_s = safe_clamp(raw_words[0].start_sec, safe_t0, safe_t1);
+        let last_e = safe_clamp(raw_words[raw_words.len() - 1].end_sec, safe_t0, safe_t1);
         let coverage = (last_e - first_s) / seg_span;
         let monotonic = raw_words
             .windows(2)
             .all(|pair| pair[1].start_sec + 0.02 >= pair[0].start_sec);
 
         if coverage >= 0.70 && monotonic {
-            let mut prev = t0;
+            let mut prev = safe_t0;
             return raw_words
                 .into_iter()
                 .enumerate()
                 .map(|(idx, mut w)| {
                     let is_last = idx + 1 == expected_count;
-                    let s = w.start_sec.clamp(prev, t1);
+                    let s = safe_clamp(w.start_sec, prev, safe_t1);
                     let e = if is_last {
-                        t1.max(s + 0.05)
+                        safe_t1.max(s + 0.04)
                     } else {
-                        w.end_sec.clamp(s + 0.04, t1)
+                        safe_clamp(w.end_sec, (s + 0.04).min(safe_t1), safe_t1)
                     };
                     prev = s;
                     w.start_sec = s;
@@ -202,7 +216,7 @@ fn repair_segment_words(
         }
     }
 
-    build_proportional_words(trimmed_text, t0, t1)
+    build_proportional_words(trimmed_text, safe_t0, safe_t1)
 }
 
 #[cfg(any(feature = "whisper-cpu", feature = "whisper-vulkan", feature = "whisper-cuda"))]
@@ -536,7 +550,7 @@ where
             if slice.len() < 1_600 || compute_rms(slice) < 0.005 {
                 if let Some(ref cb_arc) = shared_cb {
                     if let Ok(mut guard) = cb_arc.lock() {
-                        guard((base_pct + span_pct).round().clamp(0.0, 100.0) as i32);
+                        guard(safe_clamp((base_pct + span_pct).round(), 0.0, 100.0) as i32);
                     }
                 }
                 continue;
@@ -547,7 +561,7 @@ where
                 move |pct: i32| {
                     let mapped = base_pct + (pct.clamp(0, 100) as f64 / 100.0) * span_pct;
                     if let Ok(mut guard) = cb_clone.lock() {
-                        guard(mapped.round().clamp(0.0, 100.0) as i32);
+                        guard(safe_clamp(mapped.round(), 0.0, 100.0) as i32);
                     }
                 }
             });
